@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenCV.js 身份证正反面检测示例</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <main class="container">
+    <h1>OpenCV.js 身份证提取与方向校正</h1>
+    <p class="desc">自动提取身份证区域，判断正反面，旋转到正确方向并做透视矫正。</p>
+
+    <section class="controls">
+      <label class="btn file-btn" for="fileInput">选择本地图片</label>
+      <input id="fileInput" type="file" accept="image/*" />
+      <button class="btn" data-demo="1.jpg" data-demo-label="示例图片1">加载示例图片1</button>
+      <button class="btn" data-demo="2.jpg" data-demo-label="示例图片2">加载示例图片2</button>
+      <button class="btn primary" id="runBtn" disabled>开始识别</button>
+    </section>
+
+    <section class="status" id="status">OpenCV.js 加载中...</section>
+
+    <section class="grid">
+      <div class="panel">
+        <h2>输入图（含检测框）</h2>
+        <canvas id="inputCanvas"></canvas>
+      </div>
+      <div class="panel">
+        <h2>输出图（矫正后）</h2>
+        <canvas id="outputCanvas" width="856" height="540"></canvas>
+      </div>
+    </section>
+
+    <section class="result" id="result"></section>
+  </main>
+
+  <script>
+    window.Module = {
+      onRuntimeInitialized() {
+        window.__opencvReady = true;
+        window.dispatchEvent(new Event('opencv-ready'));
+      }
+    };
+  </script>
+  <script async src="./opencv.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
