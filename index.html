@@ -3,178 +3,68 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OpenCV.js 身份证正反面检测示例</title>
+  <title>身份证打印件生成器</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
-  <main class="container">
-    <h1>OpenCV.js 身份证提取与方向校正</h1>
-    <p class="desc">自动提取身份证区域，判断正反面，旋转到正确方向并做透视矫正。</p>
+  <main class="app-shell">
+    <header class="hero">
+      <p class="hero-tag">ID PRINT STUDIO</p>
+      <h1>图片转身份证打印件</h1>
+      <p class="hero-desc">一次上传多张图片到待选区，每次选择 2 张并生成 1 份打印预览，可自定义纸张大小和水印。</p>
+    </header>
 
-    <section class="controls">
-      <label class="btn file-btn" for="fileInput">选择本地图片</label>
-      <input id="fileInput" type="file" accept="image/*" />
-      <button class="btn" data-demo="1.jpg" data-demo-label="示例图片1">加载示例图片1</button>
-      <button class="btn" data-demo="2.jpg" data-demo-label="示例图片2">加载示例图片2</button>
-      <button class="btn primary" id="runBtn" disabled>开始识别</button>
-    </section>
+    <section class="workspace">
+      <aside class="panel control-panel">
+        <section class="block">
+          <h2>1. 导入与设置</h2>
+          <label class="upload-cta" for="fileInput">+ 一次上传多张图片</label>
+          <input id="fileInput" type="file" accept="image/*" multiple />
 
-    <section class="status" id="status">OpenCV.js 加载中...</section>
+          <div class="field-row">
+            <label for="paperSize">纸张大小</label>
+            <select id="paperSize">
+              <option value="A4">A4 (210 × 297 mm)</option>
+              <option value="A5">A5 (148 × 210 mm，A4 对折)</option>
+              <option value="Letter">Letter (216 × 279 mm)</option>
+              <option value="B5">B5 ISO (176 × 250 mm)</option>
+            </select>
+          </div>
 
-    <section class="grid">
-      <div class="panel">
-        <h2>输入图（含检测框）</h2>
-        <canvas id="inputCanvas"></canvas>
-      </div>
-      <div class="panel">
-        <h2>输出图（矫正后）</h2>
-        <canvas id="outputCanvas" width="856" height="540"></canvas>
-      </div>
-    </section>
+          <div class="field-row">
+            <label for="watermarkInput">自定义水印</label>
+            <input id="watermarkInput" type="text" maxlength="24" placeholder="例如：仅供办理业务使用" />
+          </div>
+        </section>
 
-    <section class="result" id="result"></section>
+        <section class="block">
+          <div class="block-head">
+            <h2>2. 待选区</h2>
+            <span id="pendingCount" class="chip">0 张</span>
+          </div>
+          <p class="helper">每次最多选择 2 张（默认顺序：正面 → 反面）。身份证按真实尺寸 85.6 × 54 mm 排版。</p>
+          <div id="pendingGrid" class="pending-grid"></div>
+        </section>
 
-    <details class="debug-panel" open>
-      <summary>调试视图（检测中间结果）</summary>
-      <div class="debug-schemes">
-        <div class="debug-scheme">
-          <h3>方案1 轮廓法</h3>
-          <div class="debug-grid">
-            <div class="debug-card" data-debug-key="s1-gray">
-              <h4>灰度</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-            <div class="debug-card" data-debug-key="s1-edges">
-              <h4>Canny边缘</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-            <div class="debug-card" data-debug-key="s1-morph">
-              <h4>形态学结果</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-            <div class="debug-card" data-debug-key="s1-contours">
-              <h4>findContours外轮廓</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-            <div class="debug-card" data-debug-key="s1-final">
-              <h4>候选四边形</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
+        <section class="generate-bar">
+          <p class="selected-tip">已选择 <strong id="selectedCount">0</strong> / 2</p>
+          <button id="generateBtn" class="generate-btn" type="button" disabled>请选择 2 张图片</button>
+        </section>
+
+        <p id="statusText" class="status-text">请先上传图片。</p>
+      </aside>
+
+      <section class="panel preview-panel">
+        <div class="block-head">
+          <h2>3. 打印预览区</h2>
+          <div class="preview-actions">
+            <button id="savePdfBtn" class="ghost-btn" type="button">保存PDF</button>
+            <button id="printBtn" class="ghost-btn" type="button">打印全部</button>
+            <button id="clearPreviewBtn" class="ghost-btn" type="button">清空预览</button>
           </div>
         </div>
-
-        <div class="debug-scheme">
-          <h3>方案2 投影拟合</h3>
-          <div class="debug-grid">
-            <div class="debug-card" data-debug-key="s2-grad">
-              <h4>梯度幅值</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-            <div class="debug-card" data-debug-key="s2-mask">
-              <h4>梯度阈值mask</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-            <div class="debug-card" data-debug-key="s2-proj">
-              <h4>投影定位线</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-            <div class="debug-card" data-debug-key="s2-final">
-              <h4>拟合四边形</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-          </div>
-        </div>
-
-        <div class="debug-scheme">
-          <h3>方案3 Hough线段</h3>
-          <div class="debug-grid">
-            <div class="debug-card" data-debug-key="s3-edges">
-              <h4>Canny边缘</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-            <div class="debug-card" data-debug-key="s3-morph">
-              <h4>形态学结果</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-            <div class="debug-card" data-debug-key="s3-lines">
-              <h4>线段分组</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-            <div class="debug-card" data-debug-key="s3-final">
-              <h4>线交点四边形</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-          </div>
-        </div>
-
-        <div class="debug-scheme">
-          <h3>方案4 minAreaRect</h3>
-          <div class="debug-grid">
-            <div class="debug-card" data-debug-key="s4-edges">
-              <h4>Canny边缘</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-            <div class="debug-card" data-debug-key="s4-morph">
-              <h4>形态学结果</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-            <div class="debug-card" data-debug-key="s4-contour">
-              <h4>候选矩形</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-            <div class="debug-card" data-debug-key="s4-final">
-              <h4>最终矩形</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-          </div>
-        </div>
-
-        <div class="debug-scheme">
-          <h3>边缘精修</h3>
-          <div class="debug-grid">
-            <div class="debug-card" data-debug-key="rf-warp">
-              <h4>透视拉正图</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-            <div class="debug-card" data-debug-key="rf-edge">
-              <h4>精修边缘图</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-            <div class="debug-card" data-debug-key="rf-final">
-              <h4>精修四边形</h4>
-              <canvas></canvas>
-              <pre></pre>
-            </div>
-          </div>
-        </div>
-      </div>
-    </details>
-
-    <section class="log-panel">
-      <div class="log-head">
-        <h2>程序日志</h2>
-        <button class="btn" id="clearLogBtn" type="button">清空日志</button>
-      </div>
-      <pre class="log-content" id="logContent" aria-live="polite"></pre>
+        <div id="previewList" class="preview-list"></div>
+      </section>
     </section>
   </main>
 
@@ -182,7 +72,7 @@
     window.Module = {
       onRuntimeInitialized() {
         window.__opencvReady = true;
-        window.dispatchEvent(new Event('opencv-ready'));
+        window.dispatchEvent(new Event("opencv-ready"));
       }
     };
   </script>

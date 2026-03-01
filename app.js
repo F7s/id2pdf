@@ -1,258 +1,911 @@
+const PAPER_SPECS = {
+  A4: { width: 210, height: 297, label: "A4 (210 × 297 mm)" },
+  A5: { width: 148, height: 210, label: "A5 (148 × 210 mm)" },
+  Letter: { width: 216, height: 279, label: "Letter (216 × 279 mm)" },
+  B5: { width: 176, height: 250, label: "B5 (176 × 250 mm)" }
+};
+
 const ID_W = 856;
 const ID_H = 540;
 const ID_AR = ID_W / ID_H;
 const DETECT_MAX_SIDE = 900;
-const ID_CORNER_RADIUS_MM = 3.18;
-const ID_HEIGHT_MM = 54.0;
-const ID_CORNER_RADIUS_PX = Math.round((ID_CORNER_RADIUS_MM / ID_HEIGHT_MM) * ID_H);
-const ORIENT_EVAL_MAX_SIDE = 360;
-const ORIENT_SAMPLE_STEP = 1;
 
 const state = {
-  ready: false,
-  imageEl: null,
-  imageName: ""
+  pending: [],
+  selected: [],
+  previews: [],
+  imageSeq: 0,
+  previewSeq: 0,
+  cvReady: Boolean(window.__opencvReady && window.cv)
 };
 
 const fileInput = document.getElementById("fileInput");
-const runBtn = document.getElementById("runBtn");
-const statusEl = document.getElementById("status");
-const resultEl = document.getElementById("result");
-const clearLogBtn = document.getElementById("clearLogBtn");
-const logContentEl = document.getElementById("logContent");
-const inputCanvas = document.getElementById("inputCanvas");
-const outputCanvas = document.getElementById("outputCanvas");
+const paperSize = document.getElementById("paperSize");
+const watermarkInput = document.getElementById("watermarkInput");
+const pendingGrid = document.getElementById("pendingGrid");
+const pendingCount = document.getElementById("pendingCount");
+const selectedCount = document.getElementById("selectedCount");
+const generateBtn = document.getElementById("generateBtn");
+const statusText = document.getElementById("statusText");
+const previewList = document.getElementById("previewList");
+const savePdfBtn = document.getElementById("savePdfBtn");
+const printBtn = document.getElementById("printBtn");
+const clearPreviewBtn = document.getElementById("clearPreviewBtn");
+const dynamicPrintStyleId = "dynamic-print-style";
+let activePrintFrame = null;
 
-const MAX_LOG_LINES = 300;
-const logLines = [];
-const debugViews = {};
-document.querySelectorAll("[data-debug-key]").forEach((el) => {
-  const key = el.getAttribute("data-debug-key");
-  if (!key) return;
-  debugViews[key] = {
-    canvas: el.querySelector("canvas"),
-    meta: el.querySelector("pre")
-  };
-});
-
-window.addEventListener("opencv-ready", () => {
-  state.ready = true;
-  status("OpenCV.js 已加载，可开始处理图片。");
-});
-
-if (clearLogBtn) {
-  clearLogBtn.addEventListener("click", () => {
-    clearLogs();
-    logInfo("日志已清空。");
-  });
+bindEvents();
+renderPending();
+renderPreviews();
+updateGenerateState();
+if (state.cvReady) {
+  setStatus("OpenCV.js 已就绪，上传时会自动执行方案一裁切拉正。", "ok");
 }
 
-clearDebugViews();
-
-fileInput.addEventListener("change", async (e) => {
-  const file = e.target.files?.[0];
-  if (!file) return;
-  const url = URL.createObjectURL(file);
-  await loadImage(url, file.name);
-  URL.revokeObjectURL(url);
-});
-
-document.querySelectorAll("button[data-demo]").forEach((btn) => {
-  btn.addEventListener("click", async () => {
-    const name = btn.getAttribute("data-demo");
-    const label = btn.getAttribute("data-demo-label") || name;
-    if (!name) return;
-    await loadImage(`./${name}`, label);
-  });
-});
-
-runBtn.addEventListener("click", () => {
-  if (!state.ready || !state.imageEl) return;
-  processCurrentImage();
-});
-
-function status(text) {
-  statusEl.textContent = text;
-  logInfo(text);
-}
-
-function nowString() {
-  return new Date().toLocaleTimeString("zh-CN", { hour12: false });
-}
-
-function appendLog(level, message) {
-  const line = `[${nowString()}] [${level}] ${message}`;
-  logLines.push(line);
-  if (logLines.length > MAX_LOG_LINES) {
-    logLines.splice(0, logLines.length - MAX_LOG_LINES);
-  }
-  if (logContentEl) {
-    logContentEl.textContent = logLines.join("\n");
-    logContentEl.scrollTop = logContentEl.scrollHeight;
-  }
-}
-
-function logInfo(message) {
-  appendLog("INFO", message);
-}
-
-function logWarn(message) {
-  appendLog("WARN", message);
-}
-
-function logError(message) {
-  appendLog("ERROR", message);
-}
-
-function clearLogs() {
-  logLines.length = 0;
-  if (logContentEl) {
-    logContentEl.textContent = "";
-  }
-}
-
-async function loadImage(src, name) {
-  logInfo(`开始加载图片：${name}`);
-  try {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => {
-      state.imageEl = img;
-      state.imageName = name;
-      drawToCanvas(inputCanvas, img);
-      clearCanvas(outputCanvas);
-      clearDebugViews();
-      resultEl.textContent = "图片已加载，点击“开始识别”。";
-      runBtn.disabled = !state.ready;
-      status(`已加载：${name}`);
-      logInfo(`图片尺寸：${img.naturalWidth}x${img.naturalHeight}`);
-    };
-    img.onerror = () => {
-      status(`加载失败：${name}`);
-      logError(`图片加载失败：${name}`);
-    };
-    img.src = src;
-  } catch (err) {
-    status(`加载异常：${String(err)}`);
-    logError(`加载异常：${String(err)}`);
-  }
-}
-
-function drawToCanvas(canvas, img) {
-  const ctx = canvas.getContext("2d");
-  canvas.width = img.naturalWidth;
-  canvas.height = img.naturalHeight;
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(img, 0, 0);
-}
-
-function clearCanvas(canvas) {
-  const ctx = canvas.getContext("2d");
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-}
-
-function clearDebugViews() {
-  for (const key of Object.keys(debugViews)) {
-    const item = debugViews[key];
-    if (item.meta) item.meta.textContent = "暂无数据";
-    if (item.canvas) clearCanvas(item.canvas);
-  }
-}
-
-function setDebugMeta(key, text) {
-  const item = debugViews[key];
-  if (!item || !item.meta) return;
-  item.meta.textContent = text;
-}
-
-function setSchemeSkipped(prefix, reason) {
-  for (const key of Object.keys(debugViews)) {
-    if (key.startsWith(`${prefix}-`)) setDebugMeta(key, reason);
-  }
-}
-
-function showDebugMat(key, mat, metaText = "") {
-  const item = debugViews[key];
-  if (!item || !item.canvas) return;
-  cv.imshow(item.canvas, mat);
-  if (metaText) setDebugMeta(key, metaText);
-}
-
-function matToRgba(src) {
-  const out = new cv.Mat();
-  if (src.channels() === 4) {
-    src.copyTo(out);
-  } else if (src.channels() === 3) {
-    cv.cvtColor(src, out, cv.COLOR_RGB2RGBA);
-  } else {
-    cv.cvtColor(src, out, cv.COLOR_GRAY2RGBA);
-  }
-  return out;
-}
-
-function processCurrentImage() {
-  status("处理中：检测身份证区域...");
-  logInfo(`开始识别：${state.imageName || "未命名图片"}`);
-  clearDebugViews();
-  const t0 = performance.now();
-
-  const src = cv.imread(state.imageEl);
-  const draw = src.clone();
-
-  try {
-    const quad = detectIdQuad(src);
-    if (!quad) {
-      resultEl.textContent = "未检测到身份证四边形，请更换图片或增强光照。";
-      status("处理完成：未检测到身份证区域。");
-      logWarn("识别结束：未检测到有效身份证边缘。");
+function bindEvents() {
+  fileInput.addEventListener("change", handleUpload);
+  pendingGrid.addEventListener("click", handlePendingGridClick);
+  generateBtn.addEventListener("click", generatePreview);
+  previewList.addEventListener("click", handlePreviewActions);
+  previewList.addEventListener("change", handlePreviewActions);
+  previewList.addEventListener("keydown", handlePreviewInputKeydown);
+  savePdfBtn.addEventListener("click", () => {
+    if (!state.previews.length) {
+      setStatus("打印预览区为空，无法保存PDF。", "warn");
       return;
     }
+    preparePrintAndPrint({ mode: "pdf" });
+  });
+  printBtn.addEventListener("click", () => {
+    if (!state.previews.length) {
+      setStatus("打印预览区为空，无法打印。", "warn");
+      return;
+    }
+    preparePrintAndPrint({ mode: "print" });
+  });
+  clearPreviewBtn.addEventListener("click", clearPreviews);
+  window.addEventListener("beforeunload", cleanupAllObjectUrls);
+  window.addEventListener("afterprint", handleAfterPrint);
+  window.addEventListener("opencv-ready", () => {
+    state.cvReady = true;
+    setStatus("OpenCV.js 已就绪，后续上传将自动执行方案一裁切拉正。", "ok");
+  });
+}
 
-    drawQuad(draw, quad);
-    cv.imshow(inputCanvas, draw);
+function handlePreviewInputKeydown(event) {
+  const input = event.target.closest("input[data-role='watermark-input']");
+  if (!input) return;
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  applyPreviewWatermark(input.dataset.id);
+}
+
+async function handleUpload(event) {
+  const files = Array.from(event.target.files || []);
+  if (!files.length) return;
+
+  const imageFiles = files.filter((file) => file.type.startsWith("image/"));
+  if (!imageFiles.length) {
+    event.target.value = "";
+    setStatus("没有可用图片，请重新选择。", "warn");
+    return;
+  }
+
+  let added = 0;
+  let normalized = 0;
+  let fallback = 0;
+
+  for (let i = 0; i < imageFiles.length; i += 1) {
+    const file = imageFiles[i];
+    setStatus(`正在处理第 ${i + 1}/${imageFiles.length} 张：${file.name}`, "");
+    const prepared = await preparePendingImage(file);
+    state.imageSeq += 1;
+    state.pending.push({
+      id: `img-${Date.now()}-${state.imageSeq}`,
+      name: file.name,
+      url: prepared.url,
+      normalized: prepared.normalized
+    });
+
+    added += 1;
+    if (prepared.normalized) {
+      normalized += 1;
+    } else {
+      fallback += 1;
+    }
+  }
+
+  event.target.value = "";
+  renderPending();
+  updateGenerateState();
+
+  if (!state.cvReady) {
+    setStatus(`已导入 ${added} 张图片。OpenCV 尚未就绪，当前使用原图。`, "warn");
+    return;
+  }
+
+  const suffix = fallback > 0 ? `，${fallback} 张未命中方案一已回退原图` : "";
+  setStatus(`已导入 ${added} 张图片，其中 ${normalized} 张已完成方案一拉正${suffix}。`, "ok");
+}
+
+async function preparePendingImage(file) {
+  const rawUrl = URL.createObjectURL(file);
+  if (!state.cvReady || !window.cv) {
+    return { url: rawUrl, normalized: false };
+  }
+
+  let src = null;
+  try {
+    const img = await loadImageElement(rawUrl);
+    src = cv.imread(img);
+    const quad = detectIdQuadByScheme1(src);
+    if (!quad) {
+      return { url: rawUrl, normalized: false };
+    }
 
     const warped = warpCard(src, quad);
-    const orientation = estimateCardSideAndRotation(warped);
-    const side = orientation.side;
-    const rotate = orientation.rotate;
-    const corrected = applyRotation(warped, rotate);
-
-    cv.imshow(outputCanvas, corrected);
-    applyRoundedCardMask(outputCanvas, ID_CORNER_RADIUS_PX);
-
-    resultEl.innerHTML = [
-      `图片：<b>${escapeHtml(state.imageName)}</b>`,
-      `身份证面别：<b>${side.label}</b>`,
-      `方向校正：<b>${rotate}°</b>`,
-      `方向置信度：<b>${orientation.confidence.toFixed(2)}</b>`,
-      `方向诊断：<b>${escapeHtml(formatOrientationDebug(orientation.debug))}</b>`,
-      `提取结果：<b>${ID_W} × ${ID_H}</b>`,
-      `处理耗时：<b>${Math.round(performance.now() - t0)} ms</b>`
-    ].join("<br>");
-    status("处理完成。已输出身份证平面矫正图。");
-    logInfo(
-      `识别成功：面别=${side.label}，旋转=${rotate}°，置信度=${orientation.confidence.toFixed(2)}，耗时=${Math.round(performance.now() - t0)}ms`
-    );
-
-    warped.delete();
-    corrected.delete();
+    try {
+      const blob = await matToBlob(warped, "image/jpeg", 0.95);
+      const fixedUrl = URL.createObjectURL(blob);
+      revokeUrl(rawUrl);
+      return { url: fixedUrl, normalized: true };
+    } finally {
+      warped.delete();
+    }
   } catch (err) {
-    resultEl.textContent = `处理失败：${String(err)}`;
-    status("处理失败，请检查控制台。");
-    logError(`处理失败：${String(err)}`);
-    console.error(err);
+    console.warn("方案一处理失败，回退原图", err);
+    return { url: rawUrl, normalized: false };
   } finally {
-    src.delete();
-    draw.delete();
+    if (src) src.delete();
   }
 }
 
-function detectIdQuad(srcBgr) {
+function handlePendingGridClick(event) {
+  const card = event.target.closest(".pending-card");
+  if (!card) return;
+  toggleSelect(card.dataset.id);
+}
+
+function toggleSelect(id) {
+  const idx = state.selected.indexOf(id);
+  if (idx >= 0) {
+    state.selected.splice(idx, 1);
+    renderPending();
+    updateGenerateState();
+    setStatus("已取消选择。", "");
+    return;
+  }
+
+  if (state.selected.length >= 2) {
+    setStatus("每次最多选择 2 张图片。", "warn");
+    return;
+  }
+
+  state.selected.push(id);
+  renderPending();
+  updateGenerateState();
+
+  if (state.selected.length === 2) {
+    setStatus("已选满 2 张，点击“生成打印预览”。", "ok");
+  } else {
+    setStatus("已选择 1 张，再选择 1 张即可生成。", "");
+  }
+}
+
+function generatePreview() {
+  if (state.selected.length !== 2) {
+    setStatus("请选择 2 张图片后再生成。", "warn");
+    return;
+  }
+
+  const pair = state.selected
+    .map((id) => state.pending.find((item) => item.id === id))
+    .filter(Boolean);
+
+  if (pair.length !== 2) {
+    setStatus("选择状态异常，请重新选择图片。", "warn");
+    state.selected = [];
+    renderPending();
+    updateGenerateState();
+    return;
+  }
+
+  const spec = PAPER_SPECS[paperSize.value] || PAPER_SPECS.A4;
+  const watermark = watermarkInput.value.trim();
+
+  state.previewSeq += 1;
+  state.previews.push({
+    id: `preview-${Date.now()}-${state.previewSeq}`,
+    index: state.previewSeq,
+    createdAt: new Date(),
+    paper: spec,
+    watermark,
+    front: pair[0],
+    back: pair[1],
+    frontRotate: 0,
+    backRotate: 0
+  });
+
+  const consumedIds = new Set(state.selected);
+  state.pending = state.pending.filter((item) => !consumedIds.has(item.id));
+  state.selected = [];
+
+  renderPending();
+  renderPreviews();
+  updateGenerateState();
+  setStatus(`已新增第 ${state.previewSeq} 张打印预览。`, "ok");
+}
+
+function renderPending() {
+  pendingGrid.innerHTML = "";
+  pendingCount.textContent = `${state.pending.length} 张`;
+
+  if (!state.pending.length) {
+    pendingGrid.appendChild(createEmpty("上传图片后会显示在这里"));
+    return;
+  }
+
+  state.pending.forEach((item) => {
+    const selectedIndex = state.selected.indexOf(item.id);
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = `pending-card${selectedIndex >= 0 ? " selected" : ""}`;
+    card.dataset.id = item.id;
+
+    const img = document.createElement("img");
+    img.className = "pending-thumb";
+    img.src = item.url;
+    img.alt = item.name;
+
+    const meta = document.createElement("p");
+    meta.className = "pending-meta";
+    meta.textContent = item.normalized ? `${item.name} · 方案一拉正` : item.name;
+
+    card.appendChild(img);
+    card.appendChild(meta);
+
+    if (selectedIndex >= 0) {
+      const order = document.createElement("span");
+      order.className = "pending-order";
+      order.textContent = selectedIndex === 0 ? "正面" : "反面";
+      card.appendChild(order);
+    }
+
+    pendingGrid.appendChild(card);
+  });
+}
+
+function renderPreviews() {
+  previewList.innerHTML = "";
+
+  if (!state.previews.length) {
+    previewList.appendChild(createEmpty("每次点击生成后，这里会新增一张打印预览"));
+    return;
+  }
+
+  state.previews.forEach((preview) => {
+    previewList.appendChild(buildPreviewCard(preview));
+  });
+}
+
+function buildPreviewCard(preview) {
+  const article = document.createElement("article");
+  article.className = "preview-card";
+  article.dataset.id = preview.id;
+
+  const head = document.createElement("div");
+  head.className = "preview-head";
+
+  const topRow = document.createElement("div");
+  topRow.className = "preview-head-row";
+  const topRowMain = document.createElement("div");
+  topRowMain.className = "preview-head-row-main";
+  const titleBlock = document.createElement("div");
+  titleBlock.className = "preview-title-block";
+
+  const title = document.createElement("h3");
+  title.className = "preview-title-inline";
+  title.textContent = `打印预览 #${preview.index}`;
+
+  const meta = document.createElement("div");
+  meta.className = "preview-meta";
+  meta.dataset.role = "preview-meta";
+  meta.textContent = `${formatDateTime(preview.createdAt)} · ${preview.paper.label}`;
+
+  const tools = document.createElement("div");
+  tools.className = "preview-tools";
+
+  const paperField = document.createElement("div");
+  paperField.className = "preview-tool-field";
+  const paperTag = document.createElement("span");
+  paperTag.className = "preview-tool-tag";
+  paperTag.textContent = "纸张";
+  const paperSelect = document.createElement("select");
+  paperSelect.className = "preview-tool-select";
+  paperSelect.dataset.action = "change-paper";
+  paperSelect.dataset.id = preview.id;
+  for (const [key, spec] of Object.entries(PAPER_SPECS)) {
+    const option = document.createElement("option");
+    option.value = key;
+    option.textContent = spec.label;
+    option.selected = key === getPaperKeyByLabel(preview.paper.label);
+    paperSelect.appendChild(option);
+  }
+  paperField.appendChild(paperTag);
+  paperField.appendChild(paperSelect);
+  tools.appendChild(paperField);
+
+  const watermarkField = document.createElement("div");
+  watermarkField.className = "preview-tool-field watermark-field";
+  const watermarkTag = document.createElement("span");
+  watermarkTag.className = "preview-tool-tag";
+  watermarkTag.textContent = "水印";
+  const watermarkInline = document.createElement("div");
+  watermarkInline.className = "watermark-inline";
+  const watermarkEdit = document.createElement("input");
+  watermarkEdit.type = "text";
+  watermarkEdit.maxLength = 24;
+  watermarkEdit.className = "preview-tool-input";
+  watermarkEdit.dataset.role = "watermark-input";
+  watermarkEdit.dataset.id = preview.id;
+  watermarkEdit.value = preview.watermark || "";
+  watermarkEdit.placeholder = "输入水印文案";
+  const applyWatermarkBtn = document.createElement("button");
+  applyWatermarkBtn.type = "button";
+  applyWatermarkBtn.className = "preview-tool-btn";
+  applyWatermarkBtn.dataset.action = "apply-watermark";
+  applyWatermarkBtn.dataset.id = preview.id;
+  applyWatermarkBtn.textContent = "应用水印";
+  watermarkInline.appendChild(watermarkEdit);
+  watermarkInline.appendChild(applyWatermarkBtn);
+  watermarkField.appendChild(watermarkTag);
+  watermarkField.appendChild(watermarkInline);
+  tools.appendChild(watermarkField);
+
+  titleBlock.appendChild(title);
+  titleBlock.appendChild(meta);
+  topRowMain.appendChild(titleBlock);
+  topRowMain.appendChild(tools);
+
+  const removeBtn = document.createElement("button");
+  removeBtn.type = "button";
+  removeBtn.className = "delete-btn";
+  removeBtn.dataset.action = "remove-preview";
+  removeBtn.dataset.id = preview.id;
+  removeBtn.textContent = "删除";
+
+  topRow.appendChild(topRowMain);
+  topRow.appendChild(removeBtn);
+
+  head.appendChild(topRow);
+
+  const sheet = document.createElement("div");
+  sheet.className = "preview-sheet";
+  sheet.style.setProperty("--paper-width-mm", String(preview.paper.width));
+  sheet.style.setProperty("--paper-height-mm", String(preview.paper.height));
+  sheet.style.setProperty("--paper-width-ratio", String(preview.paper.width));
+  sheet.style.setProperty("--paper-height-ratio", String(preview.paper.height));
+
+  const paper = document.createElement("div");
+  paper.className = "preview-paper";
+
+  const layout = document.createElement("div");
+  layout.className = "id-layout";
+  layout.appendChild(buildFaceBlock("正面", preview.front, preview.watermark, preview.id, "front", preview.frontRotate));
+  layout.appendChild(buildFaceBlock("反面", preview.back, preview.watermark, preview.id, "back", preview.backRotate));
+  paper.appendChild(layout);
+  sheet.appendChild(paper);
+
+  article.appendChild(head);
+  article.appendChild(sheet);
+  return article;
+}
+
+function buildFaceBlock(label, imageInfo, watermarkText, previewId, side, rotate = 0) {
+  const face = document.createElement("section");
+  face.className = "id-slot";
+
+  const sideLabel = document.createElement("span");
+  sideLabel.className = "slot-label";
+  sideLabel.textContent = label;
+
+  const frame = document.createElement("div");
+  frame.className = "id-card";
+
+  const img = document.createElement("img");
+  img.src = imageInfo.url;
+  img.alt = `${label}-${imageInfo.name}`;
+  img.dataset.action = "rotate-face";
+  img.dataset.id = previewId;
+  img.dataset.side = side;
+  img.title = "点击旋转 180°";
+  if (rotate === 180) {
+    img.classList.add("is-rotated");
+  }
+
+  frame.appendChild(img);
+
+  if (watermarkText) {
+    const watermarkLayer = document.createElement("div");
+    watermarkLayer.className = "watermark-layer";
+    watermarkLayer.style.backgroundImage = buildWatermarkPattern(watermarkText);
+    frame.appendChild(watermarkLayer);
+  }
+
+  const fileName = document.createElement("p");
+  fileName.className = "slot-file";
+  fileName.textContent = imageInfo.name;
+
+  face.appendChild(sideLabel);
+  face.appendChild(frame);
+  face.appendChild(fileName);
+
+  return face;
+}
+
+function buildWatermarkPattern(text) {
+  const safe = escapeForSvg(text.slice(0, 24));
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='220' height='148' viewBox='0 0 220 148'><g transform='rotate(-24 110 74)'><text x='8' y='80' fill='rgba(175,44,29,0.22)' font-size='21' font-family='Avenir Next, PingFang SC, Noto Sans SC, sans-serif'>${safe}</text></g></svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}
+
+function escapeForSvg(text) {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function handlePreviewActions(event) {
+  const rotateTarget = event.target.closest("[data-action='rotate-face']");
+  if (rotateTarget) {
+    rotatePreviewFace(rotateTarget);
+    return;
+  }
+
+  const paperSelect = event.target.closest("[data-action='change-paper']");
+  if (paperSelect) {
+    changePreviewPaper(paperSelect.dataset.id, paperSelect.value);
+    return;
+  }
+
+  const applyWatermark = event.target.closest("[data-action='apply-watermark']");
+  if (applyWatermark) {
+    applyPreviewWatermark(applyWatermark.dataset.id);
+    return;
+  }
+
+  const trigger = event.target.closest("[data-action='remove-preview']");
+  if (!trigger) return;
+  removePreview(trigger.dataset.id);
+}
+
+function rotatePreviewFace(targetEl) {
+  const previewId = targetEl?.dataset?.id;
+  const side = targetEl?.dataset?.side;
+  if (!previewId || (side !== "front" && side !== "back")) return;
+  const preview = state.previews.find((item) => item.id === previewId);
+  if (!preview) return;
+
+  const key = side === "front" ? "frontRotate" : "backRotate";
+  preview[key] = preview[key] === 180 ? 0 : 180;
+  targetEl.classList.toggle("is-rotated", preview[key] === 180);
+}
+
+function changePreviewPaper(previewId, paperKey) {
+  if (!previewId) return;
+  const preview = state.previews.find((item) => item.id === previewId);
+  if (!preview) return;
+
+  const nextPaper = PAPER_SPECS[paperKey];
+  if (!nextPaper) return;
+  preview.paper = nextPaper;
+
+  const card = previewList.querySelector(`.preview-card[data-id="${previewId}"]`);
+  if (!card) {
+    renderPreviews();
+    return;
+  }
+
+  const sheet = card.querySelector(".preview-sheet");
+  const meta = card.querySelector("[data-role='preview-meta']");
+  if (sheet) {
+    sheet.style.setProperty("--paper-width-mm", String(nextPaper.width));
+    sheet.style.setProperty("--paper-height-mm", String(nextPaper.height));
+    sheet.style.setProperty("--paper-width-ratio", String(nextPaper.width));
+    sheet.style.setProperty("--paper-height-ratio", String(nextPaper.height));
+  }
+  if (meta) {
+    meta.textContent = `${formatDateTime(preview.createdAt)} · ${nextPaper.label}`;
+  }
+}
+
+function applyPreviewWatermark(previewId) {
+  if (!previewId) return;
+  const preview = state.previews.find((item) => item.id === previewId);
+  if (!preview) return;
+
+  const input = previewList.querySelector(`input[data-role='watermark-input'][data-id='${previewId}']`);
+  const value = input ? input.value.trim().slice(0, 24) : "";
+  preview.watermark = value;
+  renderPreviews();
+}
+
+function getPaperKeyByLabel(label) {
+  for (const [key, spec] of Object.entries(PAPER_SPECS)) {
+    if (spec.label === label) return key;
+  }
+  return "A4";
+}
+
+function removePreview(previewId) {
+  const idx = state.previews.findIndex((item) => item.id === previewId);
+  if (idx < 0) return;
+
+  const [removed] = state.previews.splice(idx, 1);
+  revokeUrl(removed.front.url);
+  revokeUrl(removed.back.url);
+  renderPreviews();
+  setStatus(`已删除打印预览 #${removed.index}。`, "");
+}
+
+function clearPreviews() {
+  if (!state.previews.length) {
+    setStatus("当前没有可清空的预览。", "warn");
+    return;
+  }
+
+  state.previews.forEach((item) => {
+    revokeUrl(item.front.url);
+    revokeUrl(item.back.url);
+  });
+  state.previews = [];
+  removeDynamicPrintStyle();
+
+  renderPreviews();
+  setStatus("打印预览已清空。", "");
+}
+
+function updateGenerateState() {
+  selectedCount.textContent = String(state.selected.length);
+  const ready = state.selected.length === 2;
+  generateBtn.disabled = !ready;
+  generateBtn.textContent = ready ? "生成打印预览" : "请选择 2 张图片";
+}
+
+function createEmpty(text) {
+  const empty = document.createElement("div");
+  empty.className = "empty-state";
+  empty.textContent = text;
+  return empty;
+}
+
+function formatDateTime(time) {
+  return time.toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+
+function setStatus(message, type = "") {
+  statusText.textContent = message;
+  statusText.classList.remove("warn", "ok");
+  if (type === "warn") {
+    statusText.classList.add("warn");
+  } else if (type === "ok") {
+    statusText.classList.add("ok");
+  }
+}
+
+function revokeUrl(url) {
+  if (!url) return;
+  try {
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    console.warn("revokeObjectURL failed", err);
+  }
+}
+
+function cleanupAllObjectUrls() {
+  const allUrls = new Set();
+  state.pending.forEach((item) => allUrls.add(item.url));
+  state.previews.forEach((item) => {
+    allUrls.add(item.front.url);
+    allUrls.add(item.back.url);
+  });
+  allUrls.forEach((url) => revokeUrl(url));
+}
+
+function preparePrintAndPrint({ mode = "print" } = {}) {
+  syncAllDraftWatermarks();
+  printPreviewsInFrame(mode);
+}
+
+function handleAfterPrint() {
+  document.body.classList.remove("is-printing");
+}
+
+function syncAllDraftWatermarks() {
+  const inputs = previewList.querySelectorAll("input[data-role='watermark-input'][data-id]");
+  inputs.forEach((input) => {
+    const preview = state.previews.find((item) => item.id === input.dataset.id);
+    if (!preview) return;
+    preview.watermark = input.value.trim().slice(0, 24);
+  });
+  renderPreviews();
+}
+
+function applyDynamicPrintPageRule() {
+  if (!state.previews.length) {
+    removeDynamicPrintStyle();
+    return;
+  }
+
+  const first = state.previews[0].paper;
+  const samePaper = state.previews.every(
+    (item) => item.paper && item.paper.width === first.width && item.paper.height === first.height
+  );
+
+  if (!samePaper) {
+    ensureDynamicPrintStyle("@media print { @page { margin: 0; } }");
+    setStatus("检测到多种纸张尺寸，将按页面内容打印；请在打印对话框确认纸型。", "warn");
+    return;
+  }
+
+  ensureDynamicPrintStyle(
+    `@media print { @page { size: ${first.width}mm ${first.height}mm; margin: 0; } }`
+  );
+}
+
+function ensureDynamicPrintStyle(cssText) {
+  let styleEl = document.getElementById(dynamicPrintStyleId);
+  if (!styleEl) {
+    styleEl = document.createElement("style");
+    styleEl.id = dynamicPrintStyleId;
+    document.head.appendChild(styleEl);
+  }
+  styleEl.textContent = cssText;
+}
+
+function removeDynamicPrintStyle() {
+  const styleEl = document.getElementById(dynamicPrintStyleId);
+  if (styleEl) styleEl.remove();
+}
+
+function buildPrintDocumentHtml() {
+  const first = state.previews[0]?.paper;
+  const samePaper = first && state.previews.every(
+    (item) => item.paper && item.paper.width === first.width && item.paper.height === first.height
+  );
+  const pageRule = samePaper
+    ? `@page { size: ${first.width}mm ${first.height}mm; margin: 0; }`
+    : "@page { margin: 0; }";
+
+  const pages = state.previews
+    .map((preview, index) => {
+      const watermarkFront = preview.watermark
+        ? `<div class="watermark-layer" style="background-image:${buildWatermarkPattern(preview.watermark)}"></div>`
+        : "";
+      const watermarkBack = preview.watermark
+        ? `<div class="watermark-layer" style="background-image:${buildWatermarkPattern(preview.watermark)}"></div>`
+        : "";
+      const frontRotClass = preview.frontRotate === 180 ? "is-rotated" : "";
+      const backRotClass = preview.backRotate === 180 ? "is-rotated" : "";
+      const lastClass = index === state.previews.length - 1 ? " last" : "";
+      return `
+        <section class="print-page${lastClass}" style="--paper-width-mm:${preview.paper.width};--paper-height-mm:${preview.paper.height};width:${preview.paper.width}mm;height:${preview.paper.height}mm;">
+          <div class="preview-paper">
+            <div class="id-layout">
+              <section class="id-slot">
+                <div class="id-card">
+                  <img class="${frontRotClass}" src="${escapeHtml(preview.front.url)}" alt="">
+                  ${watermarkFront}
+                </div>
+              </section>
+              <section class="id-slot">
+                <div class="id-card">
+                  <img class="${backRotClass}" src="${escapeHtml(preview.back.url)}" alt="">
+                  ${watermarkBack}
+                </div>
+              </section>
+            </div>
+          </div>
+        </section>
+      `;
+    })
+    .join("");
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>print</title>
+  <style>
+    ${pageRule}
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    html, body { margin: 0; padding: 0; background: #fff; }
+    body { font-family: "Avenir Next", "PingFang SC", "Noto Sans SC", sans-serif; }
+    .print-page {
+      display: block;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      break-after: page;
+      page-break-after: always;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .print-page.last {
+      break-after: auto;
+      page-break-after: auto;
+    }
+    .preview-paper {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      position: relative;
+      background: #fff;
+    }
+    .id-layout {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12mm;
+    }
+    .id-card {
+      position: relative;
+      width: 85.6mm;
+      height: 54mm;
+      border-radius: 3.18mm;
+      overflow: hidden;
+      border: 0.35mm solid rgba(73, 60, 44, 0.45);
+      background: #fff;
+    }
+    .id-card img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform-origin: center center;
+    }
+    .id-card img.is-rotated { transform: rotate(180deg); }
+    .watermark-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-repeat: repeat;
+      background-size: 220px 148px;
+    }
+  </style>
+</head>
+<body>${pages}</body>
+</html>`;
+}
+
+function printPreviewsInFrame(mode = "print") {
+  if (activePrintFrame) {
+    activePrintFrame.remove();
+    activePrintFrame = null;
+  }
+
+  const iframe = document.createElement("iframe");
+  iframe.style.position = "fixed";
+  iframe.style.right = "0";
+  iframe.style.bottom = "0";
+  iframe.style.width = "0";
+  iframe.style.height = "0";
+  iframe.style.border = "0";
+  iframe.setAttribute("aria-hidden", "true");
+  document.body.appendChild(iframe);
+  activePrintFrame = iframe;
+
+  const doc = iframe.contentWindow?.document;
+  if (!doc) {
+    setStatus("打印失败：无法创建打印文档。", "warn");
+    iframe.remove();
+    activePrintFrame = null;
+    return;
+  }
+
+  doc.open();
+  doc.write(buildPrintDocumentHtml());
+  doc.close();
+
+  const first = state.previews[0]?.paper;
+  const samePaper = first && state.previews.every(
+    (item) => item.paper && item.paper.width === first.width && item.paper.height === first.height
+  );
+  if (!samePaper) {
+    setStatus("当前包含多种纸张尺寸，建议按纸型分别打印以获得准确尺寸。", "warn");
+  }
+
+  const frameWindow = iframe.contentWindow;
+  if (!frameWindow) {
+    setStatus("打印失败：无法访问打印窗口。", "warn");
+    iframe.remove();
+    activePrintFrame = null;
+    return;
+  }
+
+  waitFrameImagesLoaded(doc).then(() => {
+    if (mode === "pdf") {
+      setStatus("正在打开打印窗口，请选择“另存为PDF”进行保存。", "ok");
+    } else {
+      setStatus("正在打开打印窗口，请确认纸张大小与边距设置。", "");
+    }
+    frameWindow.focus();
+    frameWindow.print();
+    setTimeout(() => {
+      iframe.remove();
+      if (activePrintFrame === iframe) activePrintFrame = null;
+    }, 300);
+  });
+}
+
+function waitFrameImagesLoaded(doc) {
+  const imgs = Array.from(doc.images || []);
+  if (!imgs.length) return Promise.resolve();
+  return Promise.all(
+    imgs.map((img) => new Promise((resolve) => {
+      if (img.complete) {
+        resolve();
+        return;
+      }
+      const done = () => resolve();
+      img.addEventListener("load", done, { once: true });
+      img.addEventListener("error", done, { once: true });
+    }))
+  ).then(() => undefined);
+}
+
+function escapeHtml(text) {
+  return String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function loadImageElement(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("图片加载失败"));
+    img.src = src;
+  });
+}
+
+function matToBlob(mat, type = "image/jpeg", quality = 0.95) {
+  return new Promise((resolve, reject) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = mat.cols;
+    canvas.height = mat.rows;
+    cv.imshow(canvas, mat);
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        reject(new Error("canvas.toBlob failed"));
+        return;
+      }
+      resolve(blob);
+    }, type, quality);
+  });
+}
+
+function detectIdQuadByScheme1(srcBgr) {
   let proc = srcBgr;
   let scaled = null;
   let scale = 1;
   const longSide = Math.max(srcBgr.cols, srcBgr.rows);
-  logInfo(`检测输入尺寸：${srcBgr.cols}x${srcBgr.rows}`);
+
   if (longSide > DETECT_MAX_SIDE) {
     scale = DETECT_MAX_SIDE / longSide;
     scaled = new cv.Mat();
@@ -265,59 +918,27 @@ function detectIdQuad(srcBgr) {
       cv.INTER_AREA
     );
     proc = scaled;
-    logInfo(`图像已缩放用于检测，scale=${scale.toFixed(3)}，尺寸=${proc.cols}x${proc.rows}`);
-  }
-  setDebugMeta("s1-final", `输入尺寸: ${proc.cols}x${proc.rows}\nscale: ${scale.toFixed(3)}`);
-
-  logInfo("尝试方案1：轮廓检测。");
-  let hitMethod = "";
-  let quad = approxCardByContours(proc);
-  if (quad) hitMethod = "s1";
-  if (!quad) {
-    logWarn("方案1失败，尝试方案2：边缘投影+直线拟合。");
-    quad = cardByEdgeProjectionAndFitLine(proc);
-    if (quad) hitMethod = "s2";
-  } else {
-    setSchemeSkipped("s2", "未执行：方案1已命中");
-    setSchemeSkipped("s3", "未执行：方案1已命中");
-    setSchemeSkipped("s4", "未执行：方案1已命中");
-  }
-  if (!quad) {
-    logWarn("方案2失败，尝试方案3：Hough 长线段检测。");
-    quad = cardByHoughLongLines(proc);
-    if (quad) hitMethod = "s3";
-  } else if (hitMethod === "s2") {
-    setSchemeSkipped("s3", "未执行：方案2已命中");
-    setSchemeSkipped("s4", "未执行：方案2已命中");
-  }
-  if (!quad) {
-    logWarn("方案3失败，尝试方案4：边缘点 minAreaRect 拟合。");
-    quad = cardByMinAreaRectFromEdges(proc);
-    if (quad) hitMethod = "s4";
-  } else if (hitMethod === "s3") {
-    setSchemeSkipped("s4", "未执行：方案3已命中");
-  }
-  if (scaled) scaled.delete();
-  if (!quad) {
-    logWarn("所有检测方案均未找到身份证四边形。");
-    return null;
-  }
-  logInfo("已检测到身份证四边形，进入边缘精修。");
-
-  if (scale < 1) {
-    quad = quad.map((p) => ({ x: p.x / scale, y: p.y / scale }));
   }
 
-  const refined = refineQuadByWarpEdge(srcBgr, quad);
-  if (refined) {
-    quad = refined;
-    logInfo("边缘精修成功。");
-  } else {
-    logWarn("边缘精修失败，使用初始四边形结果。");
+  let quad = null;
+  try {
+    quad = approxCardByContours(proc);
+    if (!quad) return null;
+
+    if (scale < 1) {
+      quad = quad.map((p) => ({ x: p.x / scale, y: p.y / scale }));
+    }
+
+    const refined = refineQuadByWarpEdge(srcBgr, quad);
+    if (refined) {
+      quad = refined;
+    }
+
+    const ordered = orientByLongEdge(orderPointsClockwise(quad));
+    return isReasonableQuad(ordered, srcBgr.cols, srcBgr.rows) ? ordered : null;
+  } finally {
+    if (scaled) scaled.delete();
   }
-  let ordered = orderPointsClockwise(quad);
-  ordered = orientByLongEdge(ordered);
-  return ordered;
 }
 
 function refineQuadByWarpEdge(src, quad) {
@@ -344,21 +965,16 @@ function refineQuadByWarpEdge(src, quad) {
 
   try {
     cv.warpPerspective(src, warped, H, new cv.Size(warpW, warpH), cv.INTER_LINEAR, cv.BORDER_REPLICATE, new cv.Scalar());
-    showDebugMat("rf-warp", warped, `warp尺寸: ${warpW}x${warpH}`);
     cv.cvtColor(warped, gray, cv.COLOR_RGBA2GRAY);
     cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0, 0, cv.BORDER_DEFAULT);
-    const rfCanny = computeDualCannyFromBlur(blur, edge, {
+
+    computeDualCannyFromBlur(blur, edge, {
       minLow: 10,
       baseLowFactor: 0.62,
       baseHighFactor: 1.36,
       eqLowFactor: 0.45,
-      eqHighFactor: 1.50
+      eqHighFactor: 1.5
     });
-    showDebugMat(
-      "rf-edge",
-      edge,
-      `Canny(原图): ${rfCanny.lowBase}/${rfCanny.highBase}\nCanny(均衡): ${rfCanny.lowEq}/${rfCanny.highEq}`
-    );
 
     const leftX0 = margin;
     const rightX0 = margin + ID_W - 1;
@@ -390,11 +1006,6 @@ function refineQuadByWarpEdge(src, quad) {
     const topLine = fitLineAxByC(topPts);
     const bottomLine = fitLineAxByC(bottomPts);
     if (!leftLine || !rightLine || !topLine || !bottomLine) {
-      showDebugMat(
-        "rf-final",
-        edge,
-        `边缘点数量: L=${leftPts.length}, R=${rightPts.length}, T=${topPts.length}, B=${bottomPts.length}\n状态: 直线拟合失败`
-      );
       return null;
     }
 
@@ -403,26 +1014,11 @@ function refineQuadByWarpEdge(src, quad) {
     const br = intersectLines(rightLine, bottomLine);
     const bl = intersectLines(leftLine, bottomLine);
     if (!tl || !tr || !br || !bl) {
-      showDebugMat(
-        "rf-final",
-        edge,
-        `边缘点数量: L=${leftPts.length}, R=${rightPts.length}, T=${topPts.length}, B=${bottomPts.length}\n状态: 交点计算失败`
-      );
       return null;
     }
 
-    const refinedWarp = [tl, tr, br, bl];
-    const refineDbg = matToRgba(edge);
-    drawQuad(refineDbg, refinedWarp);
-    showDebugMat(
-      "rf-final",
-      refineDbg,
-      `边缘点数量: L=${leftPts.length}, R=${rightPts.length}, T=${topPts.length}, B=${bottomPts.length}\n状态: 精修成功`
-    );
-    refineDbg.delete();
-    return mapPointsByH(refinedWarp, Hinv);
+    return mapPointsByH([tl, tr, br, bl], Hinv);
   } catch (_) {
-    setDebugMeta("rf-final", "状态: 精修异常");
     return null;
   } finally {
     srcTri.delete();
@@ -473,6 +1069,7 @@ function findNearestEdgeY(edgeMat, x, yMin, yMax, refY) {
 function mapPointsByH(points, H) {
   const srcMat = cv.matFromArray(points.length, 1, cv.CV_32FC2, points.flatMap((p) => [p.x, p.y]));
   const dstMat = new cv.Mat();
+
   try {
     cv.perspectiveTransform(srcMat, dstMat, H);
     const out = [];
@@ -494,55 +1091,32 @@ function approxCardByContours(srcBgr) {
   const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(9, 9));
   const contours = new cv.MatVector();
   const hierarchy = new cv.Mat();
-  let s1ContoursDbg = null;
 
   try {
     cv.cvtColor(srcBgr, gray, cv.COLOR_RGBA2GRAY);
-    showDebugMat("s1-gray", gray, `尺寸: ${gray.cols}x${gray.rows}`);
     cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0, 0, cv.BORDER_DEFAULT);
 
-    const canny = computeDualCannyFromBlur(blur, edges, {
+    computeDualCannyFromBlur(blur, edges, {
       minLow: 14,
       baseLowFactor: 0.66,
       baseHighFactor: 1.33,
-      eqLowFactor: 0.50,
+      eqLowFactor: 0.5,
       eqHighFactor: 1.45
     });
-    showDebugMat(
-      "s1-edges",
-      edges,
-      `Canny(原图): ${canny.lowBase}/${canny.highBase}\nCanny(均衡): ${canny.lowEq}/${canny.highEq}`
-    );
 
     cv.morphologyEx(edges, morph, cv.MORPH_CLOSE, kernel, new cv.Point(-1, -1), 2);
     cv.dilate(morph, morph, kernel, new cv.Point(-1, -1), 1);
-    showDebugMat("s1-morph", morph, "闭运算x2 + 膨胀x1");
 
     cv.findContours(morph, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
-    s1ContoursDbg = matToRgba(morph);
-    if (contours.size() === 0) {
-      showDebugMat("s1-contours", s1ContoursDbg, "findContours外轮廓数: 0");
-      showDebugMat(
-        "s1-final",
-        morph,
-        `Canny(原图): ${canny.lowBase}/${canny.highBase}\nCanny(均衡): ${canny.lowEq}/${canny.highEq}\n轮廓数: 0`
-      );
-      s1ContoursDbg.delete();
-      s1ContoursDbg = null;
-      return null;
-    }
+    if (contours.size() === 0) return null;
 
     const imgArea = srcBgr.rows * srcBgr.cols;
     const imgDiag = Math.hypot(srcBgr.cols, srcBgr.rows);
     let best = null;
     let bestScore = -Infinity;
-    let bestMeta = null;
-    let accepted = 0;
-    let usedEdgeFit = false;
 
     for (let i = 0; i < contours.size(); i += 1) {
       const c = contours.get(i);
-      drawContourPolyline(s1ContoursDbg, c, new cv.Scalar(255, 180, 0, 255), 2);
       const area = cv.contourArea(c);
       if (area < imgArea * 0.04) {
         c.delete();
@@ -559,13 +1133,12 @@ function approxCardByContours(srcBgr) {
       const fillRatio = area / rectArea;
       const arScore = clamp01(1 - Math.abs(ar - ID_AR) / (ID_AR * 0.35));
       const fillScore = clamp01((fillRatio - 0.35) / 0.55);
-      const areaScore = areaRatio <= 0.40
-        ? clamp01(areaRatio / 0.40)
-        : clamp01(1 - (areaRatio - 0.40) / 0.45);
+      const areaScore = areaRatio <= 0.4
+        ? clamp01(areaRatio / 0.4)
+        : clamp01(1 - (areaRatio - 0.4) / 0.45);
       const centerDist = Math.hypot(rect.center.x - srcBgr.cols * 0.5, rect.center.y - srcBgr.rows * 0.5);
       const centerScore = clamp01(1 - centerDist / (imgDiag * 0.65));
-      let score = 0.45 * arScore + 0.23 * fillScore + 0.22 * areaScore + 0.10 * centerScore;
-      accepted += 1;
+      let score = 0.45 * arScore + 0.23 * fillScore + 0.22 * areaScore + 0.1 * centerScore;
 
       const edgeFitQuad = quadFromContourEdgeIntersections(c, box);
       let quad = edgeFitQuad;
@@ -573,7 +1146,6 @@ function approxCardByContours(srcBgr) {
         const rightAngleScore = quadRightAngleScore(quad);
         score += 0.22 + 0.14 * rightAngleScore;
       } else {
-        // edge-fit失败时，退回最小外接矩形
         quad = box.map((p) => ({ x: p.x, y: p.y }));
         score -= 0.08;
       }
@@ -581,25 +1153,10 @@ function approxCardByContours(srcBgr) {
       if (score > bestScore) {
         bestScore = score;
         best = quad;
-        bestMeta = { areaRatio, fillRatio, ar };
-        usedEdgeFit = Boolean(edgeFitQuad);
       }
 
       c.delete();
     }
-
-    showDebugMat("s1-contours", s1ContoursDbg, `findContours外轮廓数: ${contours.size()}`);
-    s1ContoursDbg.delete();
-    s1ContoursDbg = null;
-
-    const s1Dbg = matToRgba(morph);
-    if (best) drawQuad(s1Dbg, orderPointsClockwise(best));
-    showDebugMat(
-      "s1-final",
-      s1Dbg,
-      `Canny(原图): ${canny.lowBase}/${canny.highBase}\nCanny(均衡): ${canny.lowEq}/${canny.highEq}\n轮廓总数: ${contours.size()}, 候选数: ${accepted}\nbestScore: ${bestScore > -Infinity ? bestScore.toFixed(3) : "n/a"}\narea=${bestMeta ? bestMeta.areaRatio.toFixed(3) : "n/a"}, fill=${bestMeta ? bestMeta.fillRatio.toFixed(3) : "n/a"}, ar=${bestMeta ? bestMeta.ar.toFixed(3) : "n/a"}\n候选来源: ${usedEdgeFit ? "四边交点(edge-fit)" : "最小外接矩形(fallback)"}`
-    );
-    s1Dbg.delete();
 
     return best;
   } finally {
@@ -610,580 +1167,6 @@ function approxCardByContours(srcBgr) {
     kernel.delete();
     contours.delete();
     hierarchy.delete();
-    if (s1ContoursDbg) s1ContoursDbg.delete();
-  }
-}
-
-function cardByEdgeProjectionAndFitLine(srcBgr) {
-  const gray = new cv.Mat();
-  const blur = new cv.Mat();
-  const gx = new cv.Mat();
-  const gy = new cv.Mat();
-  const absGx = new cv.Mat();
-  const absGy = new cv.Mat();
-  const mag = new cv.Mat();
-  const mask = new cv.Mat();
-
-  try {
-    cv.cvtColor(srcBgr, gray, cv.COLOR_RGBA2GRAY);
-    cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0, 0, cv.BORDER_DEFAULT);
-
-    cv.Sobel(blur, gx, cv.CV_32F, 1, 0, 3, 1, 0, cv.BORDER_DEFAULT);
-    cv.Sobel(blur, gy, cv.CV_32F, 0, 1, 3, 1, 0, cv.BORDER_DEFAULT);
-    cv.convertScaleAbs(gx, absGx);
-    cv.convertScaleAbs(gy, absGy);
-    cv.addWeighted(absGx, 0.5, absGy, 0.5, 0, mag);
-    showDebugMat("s2-grad", mag, "Sobel融合梯度幅值");
-    cv.threshold(mag, mask, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
-    showDebugMat("s2-mask", mask, "Otsu二值化mask");
-
-    const rows = gray.rows;
-    const cols = gray.cols;
-    const vHist = new Float32Array(cols);
-    const hHist = new Float32Array(rows);
-
-    const vPts = [];
-    const hPts = [];
-    for (let y = 0; y < rows; y += 1) {
-      for (let x = 0; x < cols; x += 1) {
-        if (mask.ucharPtr(y, x)[0] === 0) continue;
-        const ax = absGx.ucharPtr(y, x)[0];
-        const ay = absGy.ucharPtr(y, x)[0];
-        if (ax > ay) {
-          vHist[x] += 1;
-          vPts.push({ x, y });
-        } else if (ay > ax) {
-          hHist[y] += 1;
-          hPts.push({ x, y });
-        }
-      }
-    }
-
-    const vHistS = smooth1d(vHist, 61);
-    const hHistS = smooth1d(hHist, 61);
-    const xPair = outermostIndices(vHistS, 0.4);
-    const yPair = outermostIndices(hHistS, 0.4);
-    if (!xPair || !yPair) {
-      showDebugMat(
-        "s2-proj",
-        mask,
-        `mask点数: v=${vPts.length}, h=${hPts.length}\n状态: 投影峰值不足`
-      );
-      setDebugMeta("s2-final", "状态: 未进入四边形拟合");
-      return null;
-    }
-
-    const [leftX, rightX] = xPair;
-    const [topY, bottomY] = yPair;
-    const xWin = 12;
-    const yWin = 12;
-
-    const s2Proj = matToRgba(mask);
-    cv.line(s2Proj, new cv.Point(leftX, 0), new cv.Point(leftX, rows - 1), new cv.Scalar(255, 128, 0, 255), 2);
-    cv.line(s2Proj, new cv.Point(rightX, 0), new cv.Point(rightX, rows - 1), new cv.Scalar(255, 128, 0, 255), 2);
-    cv.line(s2Proj, new cv.Point(0, topY), new cv.Point(cols - 1, topY), new cv.Scalar(255, 128, 0, 255), 2);
-    cv.line(s2Proj, new cv.Point(0, bottomY), new cv.Point(cols - 1, bottomY), new cv.Scalar(255, 128, 0, 255), 2);
-    showDebugMat(
-      "s2-proj",
-      s2Proj,
-      `mask点数: v=${vPts.length}, h=${hPts.length}\n投影位置: x=[${leftX}, ${rightX}], y=[${topY}, ${bottomY}]`
-    );
-    s2Proj.delete();
-
-    const leftPts = vPts.filter((p) => Math.abs(p.x - leftX) <= xWin);
-    const rightPts = vPts.filter((p) => Math.abs(p.x - rightX) <= xWin);
-    const topPts = hPts.filter((p) => Math.abs(p.y - topY) <= yWin);
-    const bottomPts = hPts.filter((p) => Math.abs(p.y - bottomY) <= yWin);
-
-    const leftLine = fitLineAxByC(leftPts);
-    const rightLine = fitLineAxByC(rightPts);
-    const topLine = fitLineAxByC(topPts);
-    const bottomLine = fitLineAxByC(bottomPts);
-    if (!leftLine || !rightLine || !topLine || !bottomLine) {
-      const s2Fail = matToRgba(mask);
-      cv.line(s2Fail, new cv.Point(leftX, 0), new cv.Point(leftX, rows - 1), new cv.Scalar(255, 128, 0, 255), 2);
-      cv.line(s2Fail, new cv.Point(rightX, 0), new cv.Point(rightX, rows - 1), new cv.Scalar(255, 128, 0, 255), 2);
-      cv.line(s2Fail, new cv.Point(0, topY), new cv.Point(cols - 1, topY), new cv.Scalar(255, 128, 0, 255), 2);
-      cv.line(s2Fail, new cv.Point(0, bottomY), new cv.Point(cols - 1, bottomY), new cv.Scalar(255, 128, 0, 255), 2);
-      showDebugMat(
-        "s2-final",
-        s2Fail,
-        `mask点数: v=${vPts.length}, h=${hPts.length}\n窗口点数: L=${leftPts.length}, R=${rightPts.length}, T=${topPts.length}, B=${bottomPts.length}\n状态: 直线拟合失败`
-      );
-      s2Fail.delete();
-      return null;
-    }
-
-    const tl = intersectLines(leftLine, topLine);
-    const tr = intersectLines(rightLine, topLine);
-    const br = intersectLines(rightLine, bottomLine);
-    const bl = intersectLines(leftLine, bottomLine);
-    if (!tl || !tr || !br || !bl) {
-      showDebugMat(
-        "s2-final",
-        mask,
-        `mask点数: v=${vPts.length}, h=${hPts.length}\n状态: 交点计算失败`
-      );
-      return null;
-    }
-
-    const s2Dbg = matToRgba(mask);
-    cv.line(s2Dbg, new cv.Point(leftX, 0), new cv.Point(leftX, rows - 1), new cv.Scalar(255, 128, 0, 255), 2);
-    cv.line(s2Dbg, new cv.Point(rightX, 0), new cv.Point(rightX, rows - 1), new cv.Scalar(255, 128, 0, 255), 2);
-    cv.line(s2Dbg, new cv.Point(0, topY), new cv.Point(cols - 1, topY), new cv.Scalar(255, 128, 0, 255), 2);
-    cv.line(s2Dbg, new cv.Point(0, bottomY), new cv.Point(cols - 1, bottomY), new cv.Scalar(255, 128, 0, 255), 2);
-    drawQuad(s2Dbg, [tl, tr, br, bl]);
-    showDebugMat(
-      "s2-final",
-      s2Dbg,
-      `mask点数: v=${vPts.length}, h=${hPts.length}\n窗口点数: L=${leftPts.length}, R=${rightPts.length}, T=${topPts.length}, B=${bottomPts.length}\n状态: 命中`
-    );
-    s2Dbg.delete();
-
-    return [tl, tr, br, bl];
-  } finally {
-    gray.delete();
-    blur.delete();
-    gx.delete();
-    gy.delete();
-    absGx.delete();
-    absGy.delete();
-    mag.delete();
-    mask.delete();
-  }
-}
-
-function cardByHoughLongLines(srcBgr) {
-  const gray = new cv.Mat();
-  const blur = new cv.Mat();
-  const edges = new cv.Mat();
-  const morph = new cv.Mat();
-  const lines = new cv.Mat();
-  const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5, 5));
-
-  try {
-    cv.cvtColor(srcBgr, gray, cv.COLOR_RGBA2GRAY);
-    cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0, 0, cv.BORDER_DEFAULT);
-
-    const canny = computeDualCannyFromBlur(blur, edges, {
-      minLow: 10,
-      baseLowFactor: 0.50,
-      baseHighFactor: 1.60,
-      eqLowFactor: 0.40,
-      eqHighFactor: 1.70
-    });
-    showDebugMat(
-      "s3-edges",
-      edges,
-      `Canny(原图): ${canny.lowBase}/${canny.highBase}\nCanny(均衡): ${canny.lowEq}/${canny.highEq}`
-    );
-
-    cv.morphologyEx(edges, morph, cv.MORPH_CLOSE, kernel, new cv.Point(-1, -1), 2);
-    cv.dilate(morph, morph, kernel, new cv.Point(-1, -1), 1);
-    showDebugMat("s3-morph", morph, "闭运算x2 + 膨胀x1");
-
-    const dim = Math.max(srcBgr.cols, srcBgr.rows);
-    const minLineLength = Math.max(60, Math.round(dim * 0.35));
-    const maxLineGap = Math.max(10, Math.round(dim * 0.03));
-    const threshold = Math.max(28, Math.round(dim * 0.07));
-    cv.HoughLinesP(morph, lines, 1, Math.PI / 180, threshold, minLineLength, maxLineGap);
-
-    if (lines.rows < 4) {
-      showDebugMat(
-        "s3-final",
-        morph,
-        `Canny(原图): ${canny.lowBase}/${canny.highBase}\nCanny(均衡): ${canny.lowEq}/${canny.highEq}\nHough线段: ${lines.rows}\n状态: 线段过少`
-      );
-      logWarn(`方案3失败：Hough 线段过少（${lines.rows}）。`);
-      return null;
-    }
-
-    const segments = [];
-    const angleBins = 36;
-    const angleHist = new Float32Array(angleBins);
-    for (let i = 0; i < lines.rows; i += 1) {
-      const x1 = lines.data32S[i * 4 + 0];
-      const y1 = lines.data32S[i * 4 + 1];
-      const x2 = lines.data32S[i * 4 + 2];
-      const y2 = lines.data32S[i * 4 + 3];
-      const dx = x2 - x1;
-      const dy = y2 - y1;
-      const len = Math.hypot(dx, dy);
-      if (len < minLineLength * 0.8) continue;
-
-      const line = lineFromSegmentAxByC(x1, y1, x2, y2);
-      if (!line) continue;
-      const theta = normalizeAngle0Pi(Math.atan2(dy, dx));
-      const mx = (x1 + x2) * 0.5;
-      const my = (y1 + y2) * 0.5;
-      segments.push({ theta, mx, my, len, line });
-
-      const bin = Math.min(angleBins - 1, Math.max(0, Math.floor((theta / Math.PI) * angleBins)));
-      angleHist[bin] += len;
-    }
-
-    if (segments.length < 4) {
-      showDebugMat(
-        "s3-final",
-        morph,
-        `Hough线段: ${lines.rows}, 有效长线: ${segments.length}\n状态: 有效长线不足`
-      );
-      logWarn(`方案3失败：有效长线不足（${segments.length}）。`);
-      return null;
-    }
-
-    let bestBin = 0;
-    let bestVal = -1;
-    for (let i = 0; i < angleHist.length; i += 1) {
-      if (angleHist[i] > bestVal) {
-        bestVal = angleHist[i];
-        bestBin = i;
-      }
-    }
-
-    const thetaMain = ((bestBin + 0.5) / angleBins) * Math.PI;
-    const thetaOrtho = normalizeAngle0Pi(thetaMain + Math.PI * 0.5);
-    const angleTol = (22 * Math.PI) / 180;
-
-    const familyA = segments.filter((s) => angleDistance0Pi(s.theta, thetaMain) <= angleTol);
-    const familyB = segments.filter((s) => angleDistance0Pi(s.theta, thetaOrtho) <= angleTol);
-    const s3Dbg = matToRgba(morph);
-    for (const s of familyA) {
-      const p1 = segmentEndsByMidTheta(s.mx, s.my, s.theta, s.len * 0.5);
-      cv.line(
-        s3Dbg,
-        new cv.Point(Math.round(p1.x1), Math.round(p1.y1)),
-        new cv.Point(Math.round(p1.x2), Math.round(p1.y2)),
-        new cv.Scalar(255, 120, 0, 255),
-        2,
-        cv.LINE_AA
-      );
-    }
-    for (const s of familyB) {
-      const p1 = segmentEndsByMidTheta(s.mx, s.my, s.theta, s.len * 0.5);
-      cv.line(
-        s3Dbg,
-        new cv.Point(Math.round(p1.x1), Math.round(p1.y1)),
-        new cv.Point(Math.round(p1.x2), Math.round(p1.y2)),
-        new cv.Scalar(0, 200, 255, 255),
-        2,
-        cv.LINE_AA
-      );
-    }
-    if (familyA.length < 2 || familyB.length < 2) {
-      showDebugMat(
-        "s3-lines",
-        s3Dbg,
-        `Hough线段: ${lines.rows}, 有效长线: ${segments.length}\nA组: ${familyA.length}, B组: ${familyB.length}\n状态: 正交分组不足`
-      );
-      setDebugMeta("s3-final", "状态: 未进入四边形求交");
-      s3Dbg.delete();
-      logWarn(
-        `方案3失败：两组正交长线不足，A=${familyA.length}，B=${familyB.length}。`
-      );
-      return null;
-    }
-
-    const aPair = pickOuterLinePairByTheta(familyA, thetaMain, Math.min(srcBgr.cols, srcBgr.rows) * 0.22);
-    const bPair = pickOuterLinePairByTheta(familyB, thetaOrtho, Math.min(srcBgr.cols, srcBgr.rows) * 0.22);
-    if (!aPair || !bPair) {
-      showDebugMat(
-        "s3-lines",
-        s3Dbg,
-        `Hough线段: ${lines.rows}, 有效长线: ${segments.length}\nA组: ${familyA.length}, B组: ${familyB.length}\n状态: 外侧线对选择失败`
-      );
-      setDebugMeta("s3-final", "状态: 外侧线对选择失败");
-      s3Dbg.delete();
-      logWarn("方案3失败：无法稳定选出外侧线对。");
-      return null;
-    }
-
-    const [lineA0, lineA1] = aPair[0].pos <= aPair[1].pos
-      ? [aPair[0].line, aPair[1].line]
-      : [aPair[1].line, aPair[0].line];
-    const [lineB0, lineB1] = bPair[0].pos <= bPair[1].pos
-      ? [bPair[0].line, bPair[1].line]
-      : [bPair[1].line, bPair[0].line];
-
-    const p00 = intersectLines(lineA0, lineB0);
-    const p10 = intersectLines(lineA1, lineB0);
-    const p11 = intersectLines(lineA1, lineB1);
-    const p01 = intersectLines(lineA0, lineB1);
-    const raw = [p00, p10, p11, p01];
-    if (raw.some((p) => !p)) {
-      showDebugMat(
-        "s3-final",
-        s3Dbg,
-        `Hough线段: ${lines.rows}, 有效长线: ${segments.length}\nA组: ${familyA.length}, B组: ${familyB.length}\n状态: 交点计算失败`
-      );
-      s3Dbg.delete();
-      logWarn("方案3失败：直线交点计算失败。");
-      return null;
-    }
-
-    const ordered = orientByLongEdge(orderPointsClockwise(raw));
-    const tl = ordered[0];
-    const tr = ordered[1];
-    const br = ordered[2];
-    const bl = ordered[3];
-    if (!tl || !tr || !br || !bl) {
-      showDebugMat(
-        "s3-final",
-        s3Dbg,
-        `Hough线段: ${lines.rows}, 有效长线: ${segments.length}\nA组: ${familyA.length}, B组: ${familyB.length}\n状态: 点排序失败`
-      );
-      s3Dbg.delete();
-      logWarn("方案3失败：直线交点计算失败。");
-      return null;
-    }
-
-    const quad = [tl, tr, br, bl];
-    if (!isReasonableQuad(quad, srcBgr.cols, srcBgr.rows)) {
-      drawQuad(s3Dbg, quad);
-      showDebugMat(
-        "s3-final",
-        s3Dbg,
-        `Hough线段: ${lines.rows}, 有效长线: ${segments.length}\nA组: ${familyA.length}, B组: ${familyB.length}\n状态: 几何约束不满足`
-      );
-      s3Dbg.delete();
-      logWarn("方案3失败：四边形几何约束不满足。");
-      return null;
-    }
-
-    showDebugMat(
-      "s3-lines",
-      s3Dbg,
-      `Hough线段: ${lines.rows}, 有效长线: ${segments.length}\nA组: ${familyA.length}, B组: ${familyB.length}`
-    );
-    drawQuad(s3Dbg, quad);
-    showDebugMat(
-      "s3-final",
-      s3Dbg,
-      `Hough线段: ${lines.rows}, 有效长线: ${segments.length}\nA组: ${familyA.length}, B组: ${familyB.length}\n状态: 命中`
-    );
-    s3Dbg.delete();
-    logInfo(`方案3命中：Hough线段=${lines.rows}，A组=${familyA.length}，B组=${familyB.length}。`);
-    return quad;
-  } catch (err) {
-    setDebugMeta("s3-final", `状态: 方案3异常\n${String(err)}`);
-    logWarn(`方案3异常：${String(err)}`);
-    return null;
-  } finally {
-    gray.delete();
-    blur.delete();
-    edges.delete();
-    morph.delete();
-    lines.delete();
-    kernel.delete();
-  }
-}
-
-function cardByMinAreaRectFromEdges(srcBgr) {
-  const gray = new cv.Mat();
-  const blur = new cv.Mat();
-  const edges = new cv.Mat();
-  const morph = new cv.Mat();
-  const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5, 5));
-  const contours = new cv.MatVector();
-  const hierarchy = new cv.Mat();
-  let s4Dbg = null;
-
-  try {
-    cv.cvtColor(srcBgr, gray, cv.COLOR_RGBA2GRAY);
-    cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0, 0, cv.BORDER_DEFAULT);
-
-    const canny = computeDualCannyFromBlur(blur, edges, {
-      minLow: 8,
-      baseLowFactor: 0.45,
-      baseHighFactor: 1.45,
-      eqLowFactor: 0.36,
-      eqHighFactor: 1.60
-    });
-    showDebugMat(
-      "s4-edges",
-      edges,
-      `Canny(原图): ${canny.lowBase}/${canny.highBase}\nCanny(均衡): ${canny.lowEq}/${canny.highEq}`
-    );
-    cv.morphologyEx(edges, morph, cv.MORPH_CLOSE, kernel, new cv.Point(-1, -1), 2);
-    cv.dilate(morph, morph, kernel, new cv.Point(-1, -1), 1);
-    showDebugMat("s4-morph", morph, "闭运算x2 + 膨胀x1");
-    cv.findContours(morph, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
-
-    s4Dbg = matToRgba(morph);
-    const imgArea = srcBgr.cols * srcBgr.rows;
-    const imgDiag = Math.hypot(srcBgr.cols, srcBgr.rows);
-    let bestQuad = null;
-    let bestScore = -Infinity;
-    let bestMeta = null;
-    let contourCands = 0;
-    for (let i = 0; i < contours.size(); i += 1) {
-      const c = contours.get(i);
-      const area = cv.contourArea(c);
-      if (area < imgArea * 0.01) {
-        c.delete();
-        continue;
-      }
-
-      const rect = cv.minAreaRect(c);
-      const rw = rect.size.width;
-      const rh = rect.size.height;
-      const rectArea = rw * rh;
-      const areaRatio = rectArea / imgArea;
-      if (rectArea < imgArea * 0.03 || rectArea > imgArea * 0.85) {
-        c.delete();
-        continue;
-      }
-
-      const ar = Math.max(rw, rh) / Math.max(1e-6, Math.min(rw, rh));
-      if (ar < 1.20 || ar > 2.00) {
-        c.delete();
-        continue;
-      }
-
-      const fillRatio = area / Math.max(1e-6, rectArea);
-      const arScore = clamp01(1 - Math.abs(ar - ID_AR) / (ID_AR * 0.45));
-      const fillScore = clamp01((fillRatio - 0.08) / 0.68);
-      const areaScore = areaRatio <= 0.55
-        ? clamp01(areaRatio / 0.55)
-        : clamp01(1 - (areaRatio - 0.55) / 0.30);
-      const centerDist = Math.hypot(rect.center.x - srcBgr.cols * 0.5, rect.center.y - srcBgr.rows * 0.5);
-      const centerScore = clamp01(1 - centerDist / (imgDiag * 0.55));
-      const score = 0.50 * arScore + 0.20 * fillScore + 0.20 * areaScore + 0.10 * centerScore;
-      contourCands += 1;
-
-      if (score > bestScore) {
-        const box = cv.RotatedRect.points(rect).map((p) => ({ x: p.x, y: p.y }));
-        const quad = orientByLongEdge(orderPointsClockwise(box));
-        bestScore = score;
-        bestQuad = quad;
-        bestMeta = { areaRatio, ar, fillRatio };
-      }
-
-      c.delete();
-    }
-
-    if (bestQuad && isReasonableQuad(bestQuad, srcBgr.cols, srcBgr.rows)) {
-      drawQuad(s4Dbg, bestQuad);
-      showDebugMat(
-        "s4-contour",
-        s4Dbg,
-        `Canny(原图): ${canny.lowBase}/${canny.highBase}\nCanny(均衡): ${canny.lowEq}/${canny.highEq}\n轮廓总数: ${contours.size()}, 有效候选: ${contourCands}\nscore=${bestScore.toFixed(3)}, area=${bestMeta.areaRatio.toFixed(3)}, ar=${bestMeta.ar.toFixed(3)}, fill=${bestMeta.fillRatio.toFixed(3)}\n状态: 轮廓命中`
-      );
-      showDebugMat(
-        "s4-final",
-        s4Dbg,
-        `最终采用: 轮廓候选\nscore=${bestScore.toFixed(3)}, area=${bestMeta.areaRatio.toFixed(3)}, ar=${bestMeta.ar.toFixed(3)}`
-      );
-      s4Dbg.delete();
-      s4Dbg = null;
-      logInfo(
-        `方案4命中(轮廓)：score=${bestScore.toFixed(3)}，面积占比=${bestMeta.areaRatio.toFixed(3)}，ar=${bestMeta.ar.toFixed(3)}，fill=${bestMeta.fillRatio.toFixed(3)}。`
-      );
-      return bestQuad;
-    }
-
-    const points = [];
-    for (let y = 0; y < morph.rows; y += 2) {
-      for (let x = 0; x < morph.cols; x += 2) {
-        if (morph.ucharPtr(y, x)[0] > 0) {
-          points.push(x, y);
-        }
-      }
-    }
-    const pointCount = points.length / 2;
-    if (pointCount < 120) {
-      showDebugMat(
-        "s4-final",
-        s4Dbg,
-        `Canny(原图): ${canny.lowBase}/${canny.highBase}\nCanny(均衡): ${canny.lowEq}/${canny.highEq}\n轮廓总数: ${contours.size()}, 有效候选: ${contourCands}\n边缘点数: ${pointCount}\n状态: 候选无效且点数不足`
-      );
-      setDebugMeta("s4-contour", `轮廓总数: ${contours.size()}, 有效候选: ${contourCands}\n状态: 无可用候选`);
-      s4Dbg.delete();
-      s4Dbg = null;
-      logWarn(`方案4失败：轮廓候选无效且边缘点不足（${pointCount}）。`);
-      return null;
-    }
-
-    const ptsMat = cv.matFromArray(pointCount, 1, cv.CV_32FC2, points);
-    let rect;
-    try {
-      rect = cv.minAreaRect(ptsMat);
-    } finally {
-      ptsMat.delete();
-    }
-
-    const rw = rect.size.width;
-    const rh = rect.size.height;
-    const rectArea = rw * rh;
-    const ar = Math.max(rw, rh) / Math.max(1e-6, Math.min(rw, rh));
-    if (rectArea < imgArea * 0.04 || rectArea > imgArea * 0.75) {
-      showDebugMat(
-        "s4-final",
-        s4Dbg,
-        `Canny(原图): ${canny.lowBase}/${canny.highBase}\nCanny(均衡): ${canny.lowEq}/${canny.highEq}\n轮廓总数: ${contours.size()}, 有效候选: ${contourCands}\n点云面积占比: ${(rectArea / imgArea).toFixed(3)}, ar=${ar.toFixed(3)}\n状态: 点云面积异常`
-      );
-      setDebugMeta("s4-contour", `轮廓总数: ${contours.size()}, 有效候选: ${contourCands}\n状态: 轮廓候选未命中`);
-      s4Dbg.delete();
-      s4Dbg = null;
-      logWarn(`方案4失败：矩形面积异常（占比=${(rectArea / imgArea).toFixed(3)}）。`);
-      return null;
-    }
-    if (ar < 1.20 || ar > 2.00) {
-      showDebugMat(
-        "s4-final",
-        s4Dbg,
-        `Canny(原图): ${canny.lowBase}/${canny.highBase}\nCanny(均衡): ${canny.lowEq}/${canny.highEq}\n轮廓总数: ${contours.size()}, 有效候选: ${contourCands}\n点云面积占比: ${(rectArea / imgArea).toFixed(3)}, ar=${ar.toFixed(3)}\n状态: 点云长宽比异常`
-      );
-      setDebugMeta("s4-contour", `轮廓总数: ${contours.size()}, 有效候选: ${contourCands}\n状态: 轮廓候选未命中`);
-      s4Dbg.delete();
-      s4Dbg = null;
-      logWarn(`方案4失败：长宽比异常（ar=${ar.toFixed(3)}）。`);
-      return null;
-    }
-
-    const box = cv.RotatedRect.points(rect).map((p) => ({ x: p.x, y: p.y }));
-    const quad = orientByLongEdge(orderPointsClockwise(box));
-    if (!isReasonableQuad(quad, srcBgr.cols, srcBgr.rows)) {
-      drawQuad(s4Dbg, quad);
-      showDebugMat(
-        "s4-final",
-        s4Dbg,
-        `Canny(原图): ${canny.lowBase}/${canny.highBase}\nCanny(均衡): ${canny.lowEq}/${canny.highEq}\n轮廓总数: ${contours.size()}, 有效候选: ${contourCands}\n点云面积占比: ${(rectArea / imgArea).toFixed(3)}, ar=${ar.toFixed(3)}\n状态: 几何约束不满足`
-      );
-      setDebugMeta("s4-contour", `轮廓总数: ${contours.size()}, 有效候选: ${contourCands}\n状态: 轮廓候选未命中`);
-      s4Dbg.delete();
-      s4Dbg = null;
-      logWarn("方案4失败：四边形几何约束不满足。");
-      return null;
-    }
-
-    drawQuad(s4Dbg, quad);
-    showDebugMat(
-      "s4-final",
-      s4Dbg,
-      `Canny(原图): ${canny.lowBase}/${canny.highBase}\nCanny(均衡): ${canny.lowEq}/${canny.highEq}\n轮廓总数: ${contours.size()}, 有效候选: ${contourCands}\n点云面积占比: ${(rectArea / imgArea).toFixed(3)}, ar=${ar.toFixed(3)}\n状态: 点云兜底命中`
-    );
-    setDebugMeta(
-      "s4-contour",
-      `轮廓总数: ${contours.size()}, 有效候选: ${contourCands}\n状态: 轮廓候选未命中，转点云兜底`
-    );
-    s4Dbg.delete();
-    s4Dbg = null;
-    logInfo(`方案4命中(点云兜底)：边缘点=${pointCount}，面积占比=${(rectArea / imgArea).toFixed(3)}，ar=${ar.toFixed(3)}。`);
-    return quad;
-  } catch (err) {
-    setDebugMeta("s4-final", `状态: 方案4异常\n${String(err)}`);
-    logWarn(`方案4异常：${String(err)}`);
-    return null;
-  } finally {
-    gray.delete();
-    blur.delete();
-    edges.delete();
-    morph.delete();
-    kernel.delete();
-    contours.delete();
-    hierarchy.delete();
-    if (s4Dbg) s4Dbg.delete();
   }
 }
 
@@ -1196,92 +1179,6 @@ function lineFromSegmentAxByC(x1, y1, x2, y2) {
   const b = -dx / norm;
   const c = -(a * x1 + b * y1);
   return { a, b, c };
-}
-
-function normalizeAngle0Pi(theta) {
-  let t = theta % Math.PI;
-  if (t < 0) t += Math.PI;
-  return t;
-}
-
-function angleDistance0Pi(a, b) {
-  const d = Math.abs(normalizeAngle0Pi(a) - normalizeAngle0Pi(b));
-  return Math.min(d, Math.PI - d);
-}
-
-function segmentEndsByMidTheta(mx, my, theta, halfLen) {
-  const dx = Math.cos(theta) * halfLen;
-  const dy = Math.sin(theta) * halfLen;
-  return {
-    x1: mx - dx,
-    y1: my - dy,
-    x2: mx + dx,
-    y2: my + dy
-  };
-}
-
-function pickOuterLinePairByTheta(candidates, theta, minSep) {
-  if (!candidates || candidates.length < 2) return null;
-
-  const nx = -Math.sin(theta);
-  const ny = Math.cos(theta);
-  const enriched = candidates.map((c) => ({
-    ...c,
-    pos: c.mx * nx + c.my * ny
-  }));
-
-  const sorted = enriched.sort((a, b) => a.pos - b.pos);
-  let best = null;
-  let bestScore = -Infinity;
-  for (let i = 0; i < sorted.length - 1; i += 1) {
-    for (let j = i + 1; j < sorted.length; j += 1) {
-      const sep = Math.abs(sorted[j].pos - sorted[i].pos);
-      if (sep < minSep) continue;
-      const score = sep + 0.08 * (sorted[i].len + sorted[j].len);
-      if (score > bestScore) {
-        bestScore = score;
-        best = [sorted[i], sorted[j]];
-      }
-    }
-  }
-  return best;
-}
-
-function pickOuterLinePair(candidates, minSep) {
-  if (!candidates || candidates.length < 2) return null;
-  const sorted = [...candidates].sort((a, b) => a.pos - b.pos);
-  let best = null;
-  let bestScore = -Infinity;
-  for (let i = 0; i < sorted.length - 1; i += 1) {
-    for (let j = i + 1; j < sorted.length; j += 1) {
-      const sep = Math.abs(sorted[j].pos - sorted[i].pos);
-      if (sep < minSep) continue;
-      const score = sep + 0.1 * (sorted[i].len + sorted[j].len);
-      if (score > bestScore) {
-        bestScore = score;
-        best = [sorted[i], sorted[j]];
-      }
-    }
-  }
-  return best;
-}
-
-function isReasonableQuad(quad, width, height) {
-  if (!quad || quad.length !== 4) return false;
-  const borderX = width * 0.25;
-  const borderY = height * 0.25;
-  for (const p of quad) {
-    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return false;
-    if (p.x < -borderX || p.x > width + borderX) return false;
-    if (p.y < -borderY || p.y > height + borderY) return false;
-  }
-
-  const ord = orientByLongEdge(orderPointsClockwise(quad));
-  const w = (dist(ord[0], ord[1]) + dist(ord[2], ord[3])) * 0.5;
-  const h = (dist(ord[1], ord[2]) + dist(ord[3], ord[0])) * 0.5;
-  if (w < 40 || h < 40) return false;
-  const ar = w / Math.max(1e-6, h);
-  return ar > 1.25 && ar < 1.95;
 }
 
 function fitLineAxByC(points) {
@@ -1324,6 +1221,7 @@ function fitRobustLineAxByC(points, minPoints = 20) {
   if (!points || points.length < minPoints) return null;
   let subset = points;
   let line = null;
+
   for (let iter = 0; iter < 2; iter += 1) {
     line = fitLineAxByC(subset);
     if (!line) return null;
@@ -1334,6 +1232,7 @@ function fitRobustLineAxByC(points, minPoints = 20) {
     if (filtered.length < minPoints) break;
     subset = filtered;
   }
+
   return fitLineAxByC(subset);
 }
 
@@ -1345,400 +1244,13 @@ function intersectLines(l1, l2) {
   return { x, y };
 }
 
-function warpCard(src, quad) {
-  const srcTri = cv.matFromArray(4, 1, cv.CV_32FC2, quad.flatMap((p) => [p.x, p.y]));
-  const dstTri = cv.matFromArray(4, 1, cv.CV_32FC2, [
-    0, 0,
-    ID_W - 1, 0,
-    ID_W - 1, ID_H - 1,
-    0, ID_H - 1
-  ]);
-  const M = cv.getPerspectiveTransform(srcTri, dstTri);
-  const dst = new cv.Mat();
-  cv.warpPerspective(src, dst, M, new cv.Size(ID_W, ID_H), cv.INTER_LINEAR, cv.BORDER_REPLICATE, new cv.Scalar());
-  srcTri.delete();
-  dstTri.delete();
-  M.delete();
-  return dst;
-}
-
-function estimateCardSideAndRotation(warped) {
-  const m0 = calcOrientationMetrics(warped);
-  const rot180 = new cv.Mat();
-  cv.rotate(warped, rot180, cv.ROTATE_180);
-
-  let m180;
-  try {
-    m180 = calcOrientationMetrics(rot180);
-  } finally {
-    rot180.delete();
-  }
-
-  const frontBest = m0.frontScore >= m180.frontScore
-    ? { score: m0.frontScore, rotate: 0, metrics: m0 }
-    : { score: m180.frontScore, rotate: 180, metrics: m180 };
-
-  const backBest = m0.backScore >= m180.backScore
-    ? { score: m0.backScore, rotate: 0, metrics: m0 }
-    : { score: m180.backScore, rotate: 180, metrics: m180 };
-
-  const frontEvidence = frontBest.score
-    + 0.10 * Math.max(0, frontBest.metrics.blueBias)
-    + 0.12 * Math.max(0, frontBest.metrics.portraitBias);
-  const backEvidence = backBest.score + 0.25 * backBest.metrics.emblemScore;
-
-  const strongFrontCue = (
-    frontBest.metrics.blueBias > 0.08
-    || frontBest.metrics.portraitBias > 0.08
-    || frontBest.metrics.skinBias > 0.08
-  );
-  const backGate = (
-    backBest.metrics.redRatio > 0.007
-    && backBest.metrics.emblemScore > 0.20
-    && backBest.metrics.topRedBias > 0.08
-  );
-  const neededMargin = strongFrontCue ? 0.10 : -0.01;
-  const chooseBack = backGate && backEvidence >= frontEvidence + neededMargin;
-
-  if (chooseBack) {
-    return {
-      rotate: backBest.rotate,
-      confidence: Math.abs(backEvidence - frontEvidence),
-      debug: {
-        frontEvidence,
-        backEvidence,
-        frontScore: frontBest.score,
-        backScore: backBest.score,
-        emblemScore: backBest.metrics.emblemScore,
-        redRatio: backBest.metrics.redRatio
-      },
-      side: {
-        type: "back",
-        label: "国徽面（反面）",
-        redRatio: backBest.metrics.redRatio,
-        topRedBias: backBest.metrics.topRedBias,
-        emblemScore: backBest.metrics.emblemScore
-      }
-    };
-  }
-
-  return {
-    rotate: frontBest.rotate,
-    confidence: Math.abs(frontEvidence - backEvidence),
-    debug: {
-      frontEvidence,
-      backEvidence,
-      frontScore: frontBest.score,
-      backScore: backBest.score,
-      blueBias: frontBest.metrics.blueBias,
-      portraitBias: frontBest.metrics.portraitBias
-    },
-    side: {
-      type: "front",
-      label: "人像面（正面）",
-      redRatio: frontBest.metrics.redRatio,
-      skinBias: frontBest.metrics.skinBias,
-      blueBias: frontBest.metrics.blueBias,
-      portraitBias: frontBest.metrics.portraitBias
-    }
-  };
-}
-
-function calcOrientationMetrics(card) {
-  const rgb = new cv.Mat();
-  if (card.channels() === 4) {
-    cv.cvtColor(card, rgb, cv.COLOR_RGBA2RGB);
-  } else if (card.channels() === 3) {
-    card.copyTo(rgb);
-  } else {
-    cv.cvtColor(card, rgb, cv.COLOR_GRAY2RGB);
-  }
-
-  const small = new cv.Mat();
-  const gray = new cv.Mat();
-  const hsv = new cv.Mat();
-  const ycrcb = new cv.Mat();
-  let redMask = null;
-  let contours = null;
-  let hierarchy = null;
-
-  try {
-    const longSide = Math.max(rgb.cols, rgb.rows);
-    const scale = longSide > ORIENT_EVAL_MAX_SIDE ? ORIENT_EVAL_MAX_SIDE / longSide : 1;
-    if (scale < 1) {
-      cv.resize(
-        rgb,
-        small,
-        new cv.Size(Math.round(rgb.cols * scale), Math.round(rgb.rows * scale)),
-        0,
-        0,
-        cv.INTER_AREA
-      );
-    } else {
-      rgb.copyTo(small);
-    }
-
-    cv.cvtColor(small, gray, cv.COLOR_RGB2GRAY);
-    cv.cvtColor(small, hsv, cv.COLOR_RGB2HSV);
-    cv.cvtColor(small, ycrcb, cv.COLOR_RGB2YCrCb);
-    redMask = cv.Mat.zeros(hsv.rows, hsv.cols, cv.CV_8UC1);
-
-    const halfX = Math.floor(gray.cols / 2);
-    const topBandStart = Math.floor(gray.rows * 0.12);
-    const topBandEnd = Math.floor(gray.rows * 0.36);
-    const bottomBandStart = Math.floor(gray.rows * 0.64);
-    const bottomBandEnd = Math.floor(gray.rows * 0.9);
-    const portraitY0 = Math.floor(gray.rows * 0.20);
-    const portraitY1 = Math.floor(gray.rows * 0.86);
-    const leftX0 = Math.floor(gray.cols * 0.08);
-    const leftX1 = Math.floor(gray.cols * 0.44);
-    const rightX0 = Math.floor(gray.cols * 0.56);
-    const rightX1 = Math.floor(gray.cols * 0.92);
-
-    let sampleCount = 0;
-    let redCount = 0;
-    let topRed = 0;
-    let bottomRed = 0;
-    let topCenterRed = 0;
-    let leftBlue = 0;
-    let rightBlue = 0;
-    let leftDark = 0;
-    let rightDark = 0;
-    let leftSkin = 0;
-    let rightSkin = 0;
-    let leftTexture = 0;
-    let rightTexture = 0;
-    let topBandDark = 0;
-    let bottomBandDark = 0;
-    let leftPN = 0;
-    let leftPMean = 0;
-    let leftPM2 = 0;
-    let rightPN = 0;
-    let rightPMean = 0;
-    let rightPM2 = 0;
-
-    const step = ORIENT_SAMPLE_STEP;
-    for (let y = 1; y < gray.rows - 1; y += step) {
-      for (let x = 1; x < gray.cols - 1; x += step) {
-        sampleCount += 1;
-
-        const g = gray.ucharPtr(y, x)[0];
-        if (g < 120) {
-          if (x < halfX) leftDark += 1;
-          else rightDark += 1;
-
-          if (x > gray.cols * 0.12 && x < gray.cols * 0.88) {
-            if (y >= topBandStart && y <= topBandEnd) topBandDark += 1;
-            else if (y >= bottomBandStart && y <= bottomBandEnd) bottomBandDark += 1;
-          }
-        }
-
-        const yc = ycrcb.ucharPtr(y, x);
-        const yy = yc[0];
-        const cr = yc[1];
-        const cb = yc[2];
-        if (yy > 70 && cr >= 133 && cr <= 173 && cb >= 77 && cb <= 127) {
-          if (x < halfX) leftSkin += 1;
-          else rightSkin += 1;
-        }
-
-        const hv = hsv.ucharPtr(y, x);
-        const h = hv[0];
-        const s = hv[1];
-        const v = hv[2];
-        const isBlue = h >= 85 && h <= 140 && s >= 45 && v >= 45;
-        if (isBlue) {
-          if (x < halfX) leftBlue += 1;
-          else rightBlue += 1;
-        }
-
-        const isRed = (h <= 10 || h >= 170) && s >= 115 && v >= 65;
-        if (isRed) {
-          redCount += 1;
-          redMask.ucharPtr(y, x)[0] = 255;
-          if (y < gray.rows * 0.5) {
-            topRed += 1;
-            if (x > gray.cols * 0.15 && x < gray.cols * 0.8) topCenterRed += 1;
-          } else {
-            bottomRed += 1;
-          }
-        }
-
-        const gx = Math.abs(gray.ucharPtr(y, x + 1)[0] - gray.ucharPtr(y, x - 1)[0]);
-        const gy = Math.abs(gray.ucharPtr(y + 1, x)[0] - gray.ucharPtr(y - 1, x)[0]);
-        const grad = gx + gy;
-        if (x < halfX) leftTexture += grad;
-        else rightTexture += grad;
-
-        if (y >= portraitY0 && y <= portraitY1) {
-          if (x >= leftX0 && x <= leftX1) {
-            leftPN += 1;
-            const dl = g - leftPMean;
-            leftPMean += dl / leftPN;
-            leftPM2 += dl * (g - leftPMean);
-          } else if (x >= rightX0 && x <= rightX1) {
-            rightPN += 1;
-            const dr = g - rightPMean;
-            rightPMean += dr / rightPN;
-            rightPM2 += dr * (g - rightPMean);
-          }
-        }
-      }
-    }
-
-    const redRatio = redCount / Math.max(1, sampleCount);
-    const blueBias = signedBalance(leftBlue, rightBlue);
-    const darkBias = signedBalance(rightDark, leftDark);
-    const skinBias = signedBalance(rightSkin, leftSkin);
-    const textureBias = signedBalance(rightTexture, leftTexture);
-    const bottomTextBias = signedBalance(bottomBandDark, topBandDark);
-    const topRedBias = signedBalance(topRed, bottomRed);
-    const topCenterShare = topRed > 0 ? topCenterRed / topRed : 0;
-    const leftPortraitVar = leftPN > 1 ? leftPM2 / (leftPN - 1) : 0;
-    const rightPortraitVar = rightPN > 1 ? rightPM2 / (rightPN - 1) : 0;
-    const portraitBias = signedBalance(rightPortraitVar, leftPortraitVar);
-    const redStrength = clamp01((redRatio - 0.006) / 0.03);
-    const redPenaltyForFront = clamp01((redRatio - 0.012) / 0.02);
-
-    let emblemScore = 0;
-    if (redCount > 8) {
-      contours = new cv.MatVector();
-      hierarchy = new cv.Mat();
-      cv.findContours(redMask, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
-      const imgArea = Math.max(1, gray.cols * gray.rows);
-      for (let i = 0; i < contours.size(); i += 1) {
-        const c = contours.get(i);
-        const area = cv.contourArea(c);
-        if (area < 8) {
-          c.delete();
-          continue;
-        }
-
-        const m = cv.moments(c, false);
-        let cx = 0.5;
-        let cy = 0.5;
-        if (Math.abs(m.m00) > 1e-6) {
-          cx = m.m10 / m.m00 / gray.cols;
-          cy = m.m01 / m.m00 / gray.rows;
-        }
-        const rect = cv.boundingRect(c);
-        const rectArea = Math.max(1, rect.width * rect.height);
-        const fillRatio = area / rectArea;
-        const aspect = rect.width / Math.max(1, rect.height);
-        const perimeter = cv.arcLength(c, true);
-        const circularity = perimeter > 1e-3 ? (4 * Math.PI * area) / (perimeter * perimeter) : 0;
-        const areaNorm = area / imgArea;
-
-        const posX = clamp01(1 - Math.abs(cx - 0.5) / 0.18);
-        const posY = clamp01((0.54 - cy) / 0.34);
-        const positionScore = posX * posY;
-        const shapeScore = (
-          clamp01(1 - Math.abs(aspect - 1) / 0.55)
-          * clamp01((fillRatio - 0.25) / 0.55)
-          * clamp01((circularity - 0.35) / 0.45)
-        );
-        const sizeScore = clamp01(1 - Math.abs(areaNorm - 0.013) / 0.018);
-        const candidate = redStrength * (
-          0.40 * positionScore
-          + 0.33 * shapeScore
-          + 0.27 * sizeScore
-        );
-        if (candidate > emblemScore) emblemScore = candidate;
-        c.delete();
-      }
-    }
-
-    const frontScore = (
-      0.34 * skinBias
-      + 0.22 * portraitBias
-      + 0.20 * blueBias
-      + 0.14 * textureBias
-      + 0.12 * bottomTextBias
-      + 0.05 * darkBias
-      - 0.32 * redPenaltyForFront
-      - 0.20 * emblemScore
-    );
-
-    const backScore = (
-      0.22 * topRedBias
-      + 0.08 * (topCenterShare * 2 - 1)
-      + 0.16 * bottomTextBias
-      + 0.08 * redStrength
-      + 0.52 * emblemScore
-      - 0.20 * Math.max(0, skinBias)
-      - 0.15 * Math.max(0, blueBias)
-    );
-
-    return {
-      frontScore,
-      backScore,
-      redRatio,
-      skinBias,
-      topRedBias,
-      blueBias,
-      portraitBias,
-      emblemScore
-    };
-  } finally {
-    rgb.delete();
-    small.delete();
-    gray.delete();
-    hsv.delete();
-    ycrcb.delete();
-    if (redMask) redMask.delete();
-    if (contours) contours.delete();
-    if (hierarchy) hierarchy.delete();
-  }
-}
-
-function applyRotation(src, deg) {
-  if (deg === 0) return src.clone();
-  const dst = new cv.Mat();
-  if (deg === 180) {
-    cv.rotate(src, dst, cv.ROTATE_180);
-    return dst;
-  }
-  if (deg === 90) {
-    cv.rotate(src, dst, cv.ROTATE_90_CLOCKWISE);
-    return dst;
-  }
-  if (deg === 270) {
-    cv.rotate(src, dst, cv.ROTATE_90_COUNTERCLOCKWISE);
-    return dst;
-  }
-  return src.clone();
-}
-
-function drawQuad(mat, quad) {
-  const pts = quad.map((p) => new cv.Point(Math.round(p.x), Math.round(p.y)));
-  for (let i = 0; i < 4; i += 1) {
-    cv.line(mat, pts[i], pts[(i + 1) % 4], new cv.Scalar(20, 220, 20, 255), 4, cv.LINE_AA);
-    cv.circle(mat, pts[i], 6, new cv.Scalar(255, 80, 20, 255), -1, cv.LINE_AA);
-  }
-}
-
-function drawContourPolyline(mat, contour, color, thickness = 1) {
-  if (!contour || contour.rows < 2) return;
-  for (let i = 0; i < contour.rows; i += 1) {
-    const p1 = contour.intPtr(i, 0);
-    const p2 = contour.intPtr((i + 1) % contour.rows, 0);
-    cv.line(
-      mat,
-      new cv.Point(p1[0], p1[1]),
-      new cv.Point(p2[0], p2[1]),
-      color,
-      thickness,
-      cv.LINE_AA
-    );
-  }
-}
-
 function quadFromContourEdgeIntersections(contour, rectBox) {
   const box = orientByLongEdge(orderPointsClockwise(rectBox.map((p) => ({ x: p.x, y: p.y }))));
   const center = {
     x: (box[0].x + box[1].x + box[2].x + box[3].x) * 0.25,
     y: (box[0].y + box[1].y + box[2].y + box[3].y) * 0.25
   };
+
   const w = (dist(box[0], box[1]) + dist(box[2], box[3])) * 0.5;
   const h = (dist(box[1], box[2]) + dist(box[3], box[0])) * 0.5;
   if (w < 1 || h < 1) return null;
@@ -1751,7 +1263,7 @@ function quadFromContourEdgeIntersections(contour, rectBox) {
   const hx = w * 0.5;
   const hy = h * 0.5;
   const bandX = Math.max(6, hx * 0.18);
-  const bandY = Math.max(6, hy * 0.20);
+  const bandY = Math.max(6, hy * 0.2);
   const tolV = Math.max(4, w * 0.055);
   const tolH = Math.max(4, h * 0.075);
 
@@ -1782,6 +1294,7 @@ function quadFromContourEdgeIntersections(contour, rectBox) {
       if (dl <= dr && dl <= tolV) leftPts.push(pObj);
       else if (dr < dl && dr <= tolV) rightPts.push(pObj);
     }
+
     if (Math.abs(lx) <= hx * 0.88) {
       const dt = pointLineDistance(topRef, pObj);
       const db = pointLineDistance(bottomRef, pObj);
@@ -1790,7 +1303,6 @@ function quadFromContourEdgeIntersections(contour, rectBox) {
     }
   }
 
-  // 如果距离分组点数不足，回退到旧的band分组补点
   if (leftPts.length < 20 || rightPts.length < 20 || topPts.length < 20 || bottomPts.length < 20) {
     for (let i = 0; i < contour.rows; i += 1) {
       const p = contour.intPtr(i, 0);
@@ -1829,6 +1341,7 @@ function quadFromContourEdgeIntersections(contour, rectBox) {
 
 function quadRightAngleScore(quad) {
   if (!quad || quad.length !== 4) return 0;
+
   let sum = 0;
   for (let i = 0; i < 4; i += 1) {
     const p0 = quad[(i + 3) % 4];
@@ -1844,99 +1357,21 @@ function quadRightAngleScore(quad) {
     const cos = Math.abs((v1x * v2x + v1y * v2y) / (n1 * n2));
     sum += 1 - Math.min(1, cos);
   }
+
   return sum / 4;
-}
-
-function orderPointsClockwise(points) {
-  const pts = points.map((p) => ({ x: p.x, y: p.y }));
-  const c = pts.reduce((acc, p) => ({ x: acc.x + p.x, y: acc.y + p.y }), { x: 0, y: 0 });
-  c.x /= pts.length;
-  c.y /= pts.length;
-
-  pts.sort((a, b) => Math.atan2(a.y - c.y, a.x - c.x) - Math.atan2(b.y - c.y, b.x - c.x));
-
-  let start = 0;
-  let minSum = Infinity;
-  for (let i = 0; i < pts.length; i += 1) {
-    const s = pts[i].x + pts[i].y;
-    if (s < minSum) {
-      minSum = s;
-      start = i;
-    }
-  }
-
-  const ordered = [];
-  for (let i = 0; i < 4; i += 1) ordered.push(pts[(start + i) % 4]);
-  return ordered;
-}
-
-function orientByLongEdge(quad) {
-  const cands = [
-    quad,
-    [quad[1], quad[2], quad[3], quad[0]],
-    [quad[2], quad[3], quad[0], quad[1]],
-    [quad[3], quad[0], quad[1], quad[2]]
-  ];
-
-  let best = cands[0];
-  let bestScore = -Infinity;
-
-  for (const q of cands) {
-    const w = (dist(q[0], q[1]) + dist(q[2], q[3])) / 2;
-    const h = (dist(q[1], q[2]) + dist(q[3], q[0])) / 2;
-    const ratio = w / Math.max(h, 1e-6);
-    const score = 1 - Math.abs(ratio - ID_AR) / ID_AR;
-    if (score > bestScore) {
-      best = q;
-      bestScore = score;
-    }
-  }
-
-  return best;
-}
-
-function dist(p1, p2) {
-  return Math.hypot(p1.x - p2.x, p1.y - p2.y);
-}
-
-function matToPoints(mat) {
-  const out = [];
-  for (let i = 0; i < mat.rows; i += 1) {
-    const x = mat.intPtr(i, 0)[0];
-    const y = mat.intPtr(i, 0)[1];
-    out.push({ x, y });
-  }
-  return out;
-}
-
-function medianGray(grayMat) {
-  const hist = new Array(256).fill(0);
-  for (let y = 0; y < grayMat.rows; y += 1) {
-    for (let x = 0; x < grayMat.cols; x += 1) {
-      const v = grayMat.ucharPtr(y, x)[0];
-      hist[v] += 1;
-    }
-  }
-
-  const half = (grayMat.rows * grayMat.cols) / 2;
-  let cum = 0;
-  for (let i = 0; i < 256; i += 1) {
-    cum += hist[i];
-    if (cum >= half) return i;
-  }
-  return 127;
 }
 
 function computeDualCannyFromBlur(blurGray, edgesOut, cfg = {}) {
   const minLow = cfg.minLow ?? 12;
   const baseLowFactor = cfg.baseLowFactor ?? 0.66;
   const baseHighFactor = cfg.baseHighFactor ?? 1.33;
-  const eqLowFactor = cfg.eqLowFactor ?? 0.50;
+  const eqLowFactor = cfg.eqLowFactor ?? 0.5;
   const eqHighFactor = cfg.eqHighFactor ?? 1.45;
 
   const eq = new cv.Mat();
   const edgesBase = new cv.Mat();
   const edgesEq = new cv.Mat();
+
   try {
     const medBase = medianGray(blurGray);
     const lowBase = Math.max(minLow, Math.floor(baseLowFactor * medBase));
@@ -1958,115 +1393,121 @@ function computeDualCannyFromBlur(blurGray, edgesOut, cfg = {}) {
   }
 }
 
-function smooth1d(arr, k = 61) {
-  const kernel = Math.max(3, k | 1);
-  const radius = Math.floor(kernel / 2);
-  const out = new Float32Array(arr.length);
-
-  for (let i = 0; i < arr.length; i += 1) {
-    let sum = 0;
-    let cnt = 0;
-    for (let j = i - radius; j <= i + radius; j += 1) {
-      if (j >= 0 && j < arr.length) {
-        sum += arr[j];
-        cnt += 1;
-      }
-    }
-    out[i] = sum / Math.max(1, cnt);
-  }
-
-  return out;
-}
-
-function outermostIndices(hist, minSepRatio = 0.4) {
-  let maxV = 0;
-  for (let i = 0; i < hist.length; i += 1) maxV = Math.max(maxV, hist[i]);
-  if (maxV <= 0) return null;
-
-  const minSep = Math.floor(hist.length * minSepRatio);
-  const alphas = [0.5, 0.4, 0.3, 0.2];
-
-  for (const alpha of alphas) {
-    let left = -1;
-    let right = -1;
-    const t = maxV * alpha;
-
-    for (let i = 0; i < hist.length; i += 1) {
-      if (hist[i] >= t) {
-        left = i;
-        break;
-      }
-    }
-    for (let i = hist.length - 1; i >= 0; i -= 1) {
-      if (hist[i] >= t) {
-        right = i;
-        break;
-      }
-    }
-
-    if (left >= 0 && right >= 0 && right - left >= minSep) {
-      return [left, right];
+function medianGray(grayMat) {
+  const hist = new Array(256).fill(0);
+  for (let y = 0; y < grayMat.rows; y += 1) {
+    for (let x = 0; x < grayMat.cols; x += 1) {
+      const v = grayMat.ucharPtr(y, x)[0];
+      hist[v] += 1;
     }
   }
 
-  return null;
-}
-
-function formatOrientationDebug(debug) {
-  if (!debug) return "n/a";
-  const keys = Object.keys(debug);
-  const parts = [];
-  for (const k of keys) {
-    const v = debug[k];
-    if (typeof v === "number" && Number.isFinite(v)) {
-      parts.push(`${k}:${v.toFixed(3)}`);
-    }
+  const half = (grayMat.rows * grayMat.cols) / 2;
+  let cum = 0;
+  for (let i = 0; i < 256; i += 1) {
+    cum += hist[i];
+    if (cum >= half) return i;
   }
-  return parts.join(" | ");
-}
 
-function escapeHtml(s) {
-  return s
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-function signedBalance(pos, neg) {
-  return (pos - neg) / Math.max(1, pos + neg);
+  return 127;
 }
 
 function clamp01(v) {
-  return Math.max(0, Math.min(1, v));
+  if (!Number.isFinite(v)) return 0;
+  if (v < 0) return 0;
+  if (v > 1) return 1;
+  return v;
 }
 
-function applyRoundedCardMask(canvas, radius) {
-  const ctx = canvas.getContext("2d");
-  const w = canvas.width;
-  const h = canvas.height;
-  const r = Math.max(0, Math.min(radius, Math.floor(Math.min(w, h) / 2)));
+function orderPointsClockwise(points) {
+  const pts = points.map((p) => ({ x: p.x, y: p.y }));
+  const center = pts.reduce((acc, p) => ({ x: acc.x + p.x, y: acc.y + p.y }), { x: 0, y: 0 });
+  center.x /= pts.length;
+  center.y /= pts.length;
 
-  const img = ctx.getImageData(0, 0, w, h);
-  ctx.clearRect(0, 0, w, h);
-  ctx.save();
-  ctx.beginPath();
-  roundedRectPath(ctx, 0, 0, w, h, r);
-  ctx.clip();
-  ctx.putImageData(img, 0, 0);
-  ctx.restore();
+  pts.sort((a, b) => Math.atan2(a.y - center.y, a.x - center.x) - Math.atan2(b.y - center.y, b.x - center.x));
+
+  let start = 0;
+  let minSum = Infinity;
+  for (let i = 0; i < pts.length; i += 1) {
+    const s = pts[i].x + pts[i].y;
+    if (s < minSum) {
+      minSum = s;
+      start = i;
+    }
+  }
+
+  const ordered = [];
+  for (let i = 0; i < 4; i += 1) ordered.push(pts[(start + i) % 4]);
+  return ordered;
 }
 
-function roundedRectPath(ctx, x, y, w, h, r) {
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.arcTo(x + w, y, x + w, y + r, r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
-  ctx.lineTo(x + r, y + h);
-  ctx.arcTo(x, y + h, x, y + h - r, r);
-  ctx.lineTo(x, y + r);
-  ctx.arcTo(x, y, x + r, y, r);
-  ctx.closePath();
+function orientByLongEdge(quad) {
+  const candidates = [
+    quad,
+    [quad[1], quad[2], quad[3], quad[0]],
+    [quad[2], quad[3], quad[0], quad[1]],
+    [quad[3], quad[0], quad[1], quad[2]]
+  ];
+
+  let best = candidates[0];
+  let bestScore = -Infinity;
+
+  for (const q of candidates) {
+    const w = (dist(q[0], q[1]) + dist(q[2], q[3])) / 2;
+    const h = (dist(q[1], q[2]) + dist(q[3], q[0])) / 2;
+    const ratio = w / Math.max(h, 1e-6);
+    const score = 1 - Math.abs(ratio - ID_AR) / ID_AR;
+    if (score > bestScore) {
+      bestScore = score;
+      best = q;
+    }
+  }
+
+  return best;
+}
+
+function dist(p1, p2) {
+  return Math.hypot(p1.x - p2.x, p1.y - p2.y);
+}
+
+function isReasonableQuad(quad, width, height) {
+  if (!quad || quad.length !== 4) return false;
+  const borderX = width * 0.25;
+  const borderY = height * 0.25;
+
+  for (const p of quad) {
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return false;
+    if (p.x < -borderX || p.x > width + borderX) return false;
+    if (p.y < -borderY || p.y > height + borderY) return false;
+  }
+
+  const ord = orientByLongEdge(orderPointsClockwise(quad));
+  const w = (dist(ord[0], ord[1]) + dist(ord[2], ord[3])) * 0.5;
+  const h = (dist(ord[1], ord[2]) + dist(ord[3], ord[0])) * 0.5;
+  if (w < 40 || h < 40) return false;
+
+  const ar = w / Math.max(1e-6, h);
+  return ar > 1.25 && ar < 1.95;
+}
+
+function warpCard(src, quad) {
+  const srcTri = cv.matFromArray(4, 1, cv.CV_32FC2, quad.flatMap((p) => [p.x, p.y]));
+  const dstTri = cv.matFromArray(4, 1, cv.CV_32FC2, [
+    0, 0,
+    ID_W - 1, 0,
+    ID_W - 1, ID_H - 1,
+    0, ID_H - 1
+  ]);
+  const matrix = cv.getPerspectiveTransform(srcTri, dstTri);
+  const dst = new cv.Mat();
+
+  try {
+    cv.warpPerspective(src, dst, matrix, new cv.Size(ID_W, ID_H), cv.INTER_LINEAR, cv.BORDER_REPLICATE, new cv.Scalar());
+    return dst;
+  } finally {
+    srcTri.delete();
+    dstTri.delete();
+    matrix.delete();
+  }
 }
